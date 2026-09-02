@@ -17,8 +17,6 @@ from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     ForceReply,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     Message,
 )
 
@@ -32,7 +30,7 @@ from helper.ffmpeg import (
     take_screen_shot,
 )
 from helper.utils import add_prefix_suffix, convert, humanbytes
-from helper.queue_manager import qm as _qm, TimeFormatter
+from helper.queue_manager import qm as _qm
 from messages import log, Msg
 
 logger = logging.getLogger(__name__)
