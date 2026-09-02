@@ -38,6 +38,7 @@ from config import Config
 from helper.database import jishubotz
 from helper.ffmpeg import add_metadata, get_duration_hachoir
 from helper.utils import add_prefix_suffix, convert, humanbytes
+from helper.queue_manager import qm as _qm
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +46,9 @@ logger = logging.getLogger(__name__)
 # Constants
 # ══════════════════════════════════════════════════════════════════════════════
 
-CONCURRENT_JOBS    = 4
+CONCURRENT_JOBS    = 4   # legacy: queue now driven by QueueManager
 # Auto-rename daily limit is now DB-driven via /setlimit auto <n>  (default 30)
-_PROGRESS_THROTTLE = 4   # seconds between progress edits
+_PROGRESS_THROTTLE = 3   # seconds between progress edits (reduced for better UX)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Queue data structures
@@ -341,18 +342,36 @@ async def cb_aq_cancel(client: Client, update: CallbackQuery):
 
 
 def _queue_panel(user_id: int):
-    my_ids = _user_jobs.get(user_id, set())
-    if not my_ids:
-        return (
-            "╭━━━〔 📋 TASK QUEUE 〕━━━╮\n┃  ✨  No active jobs.\n╰━━━━━━━━━━━━━━━━━━━━━━━━╯",
-            InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="aq_refresh")]]),
-        )
-
+    from helper.queue_manager import qm as _qm
+    manager     = _qm()
+    my_ids      = _user_jobs.get(user_id, set())
     active_ids  = set(_active_jobs.keys())
     waiting_ids = {j.job_id for j in _waiting_queue}
     waiting_list = list(_waiting_queue)
 
-    lines   = ["╭━━━〔 📋 TASK QUEUE 〕━━━╮"]
+    # ── /autoqueue summary header ────────────────────────────────────────
+    active_total = manager.active_count()
+    queued_total = len(_waiting_queue)
+    avail        = manager.available_slots()
+    t_lim        = manager.transmission_limit
+
+    header = (
+        "╭━━━〔 🔄 AUTO QUEUE 〕━━━╮\n"
+        f"┃  Status       ·  {'ACTIVE' if active_total or queued_total else 'IDLE'}\n"
+        f"┃  Active       ·  {active_total}\n"
+        f"┃  Queued       ·  {queued_total}\n"
+        f"┃  Available    ·  {avail}\n"
+        f"┃  Transmission ·  {t_lim}\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯"
+    )
+
+    if not my_ids:
+        return (
+            header,
+            InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="aq_refresh")]]),
+        )
+
+    lines   = [header, "", "╭━━━〔 📋 MY JOBS 〕━━━╮"]
     buttons = []
 
     for jid in sorted(my_ids):
@@ -444,10 +463,21 @@ async def _scheduler(client: Client) -> None:
     while True:
         await asyncio.sleep(1)
         async with _queue_lock:
-            while len(_active_jobs) < CONCURRENT_JOBS and _waiting_queue:
-                job = _waiting_queue.popleft()
+            manager = _qm()
+            while _waiting_queue:
+                # Use QueueManager limits: transmission + global + per-user
+                if (manager.active_count() >= manager.transmission_limit or
+                        manager.active_count() >= manager.global_limit):
+                    break
+                job = _waiting_queue[0]
                 if job.status == "cancelled":
+                    _waiting_queue.popleft()
                     continue
+                if manager.per_user_active(job.user_id) >= manager.user_limit:
+                    # Skip this user's job and try the next one (fair scheduling)
+                    # Move to back of queue if all are blocked
+                    break
+                _waiting_queue.popleft()
                 job.status = "downloading"
                 _active_jobs[job.job_id] = job
                 job.task = asyncio.create_task(
@@ -462,18 +492,25 @@ def start_scheduler(client: Client) -> None:
     asyncio.create_task(_restore_pending_jobs(client), name="auto_rename_restore")
 
 
+# Maximum age of a pending job before it is considered stale and dropped.
+_JOB_MAX_AGE_SECONDS: int = 86_400   # 24 hours
+
 async def _restore_pending_jobs(client: Client) -> None:
     """
-    On startup: load every job that was saved to MongoDB before the restart,
-    re-fetch the original Telegram message and re-enqueue it.
+    On startup: load every auto-rename job that was persisted to MongoDB before
+    the restart, re-fetch the original Telegram message, and re-enqueue it.
 
-    Jobs whose messages are no longer accessible (deleted / expired) are
-    silently dropped and removed from the DB.
+    Improvements over the previous implementation:
+      • Filters by job_type == "auto" (manual jobs are handled by file_rename.py)
+      • Drops jobs older than _JOB_MAX_AGE_SECONDS (avoids re-processing 3-day-old files)
+      • 3-attempt exponential backoff when fetching the message
+      • Styled ♻️ resume card instead of plain text
+      • Staggered enqueue (0.3 s gap) to avoid hammering Telegram at boot
+      • Uses QueueManager limits instead of hardcoded CONCURRENT_JOBS
     """
-    # Small delay so the scheduler loop is already running before we flood it
-    await asyncio.sleep(2)
+    await asyncio.sleep(2)   # Let scheduler loop start first
 
-    logger.info("[recovery] Checking for unfinished jobs...")
+    logger.info("[recovery] Checking for unfinished auto-rename jobs...")
 
     try:
         pending = await jishubotz.load_all_pending_jobs()
@@ -481,70 +518,100 @@ async def _restore_pending_jobs(client: Client) -> None:
         logger.error("[recovery] Failed to load pending jobs from DB: %s", e)
         return
 
-    if not pending:
-        logger.info("[recovery] No unfinished jobs found")
+    # Filter: only "auto" jobs (manual handled separately), skip stale
+    now = time.time()
+    auto_pending = []
+    for doc in pending:
+        jtype = doc.get("job_type", "auto")
+        if jtype != "auto":
+            continue
+        age = now - float(doc.get("queued_at", now))
+        if age > _JOB_MAX_AGE_SECONDS:
+            logger.info(
+                "[recovery] Dropping stale job %s (age %.1f h > %.1f h)",
+                doc["_id"], age / 3600, _JOB_MAX_AGE_SECONDS / 3600,
+            )
+            asyncio.create_task(jishubotz.delete_pending_job(doc["_id"]))
+            continue
+        auto_pending.append(doc)
+
+    if not auto_pending:
+        logger.info("[recovery] No resumable auto-rename jobs found")
         return
 
-    logger.info("[recovery] Found %d unfinished job(s)", len(pending))
+    logger.info("[recovery] Found %d auto-rename job(s) to resume", len(auto_pending))
 
+    manager  = _qm()
     restored = 0
-    for doc in pending:
+    dropped  = 0
+
+    for doc in auto_pending:
         job_id     = doc["_id"]
         user_id    = int(doc["user_id"])
         chat_id    = int(doc["chat_id"])
         message_id = int(doc["message_id"])
         queued_at  = float(doc.get("queued_at", time.time()))
         file_name  = doc.get("file_name", "unknown")
+        age_min    = (now - queued_at) / 60
 
-        logger.info("[recovery] Resuming job %s", job_id)
+        logger.info("[recovery] Resuming job %s (queued %.1f min ago)", job_id, age_min)
 
-        # ── Delete any partial temp files left from a crashed download ────────
-        # Heroku /tmp is ephemeral but the downloads/ folder might have partial
-        # data from the same dyno session. Remove it so we start fresh.
-        _partial = os.path.join("downloads", str(user_id), file_name)
-        if os.path.exists(_partial):
+        # ── Delete any partial temp files ─────────────────────────────────────
+        for _partial in [
+            os.path.join("downloads", str(user_id), file_name),
+            os.path.join("downloads", job_id, file_name),
+        ]:
+            if os.path.exists(_partial):
+                try:
+                    os.remove(_partial)
+                    logger.info("[recovery] Cleared partial file: %s", _partial)
+                except OSError as _oe:
+                    logger.warning("[recovery] Could not clear %s: %s", _partial, _oe)
+
+        # ── Re-fetch message (3 attempts, exponential backoff) ────────────────
+        message = None
+        for _attempt in range(1, 4):
             try:
-                os.remove(_partial)
-                logger.info("[recovery] Deleted stale partial file: %s", _partial)
-            except OSError as _oe:
-                logger.warning("[recovery] Could not delete partial file %s: %s", _partial, _oe)
+                message = await client.get_messages(chat_id, message_id)
+                if not message or not message.media:
+                    raise ValueError("message gone or has no media")
+                break
+            except Exception as _fe:
+                if _attempt < 3:
+                    await asyncio.sleep(2 ** _attempt)   # 2 s, 4 s
+                else:
+                    logger.warning(
+                        "[recovery] job=%s message %s/%s unreachable after %d attempts (%s) — dropping",
+                        job_id, chat_id, message_id, _attempt, _fe,
+                    )
+                    await jishubotz.delete_pending_job(job_id)
+                    dropped += 1
+                    message = None
 
-        # ── Re-fetch message to get a fresh Telegram media reference ──────────
-        try:
-            message = await client.get_messages(chat_id, message_id)
-            if not message or not message.media:
-                raise ValueError("message gone or has no media")
-        except Exception as e:
-            logger.warning(
-                "[recovery] job=%s message %s/%s unreachable (%s) — dropping.",
-                job_id, chat_id, message_id, e,
-            )
-            await jishubotz.delete_pending_job(job_id)
+        if message is None:
             continue
 
-        # ── Notify user ───────────────────────────────────────────────────────
+        # ── Styled resume notification ────────────────────────────────────────
         try:
             await client.send_message(
                 chat_id,
-                f"♻️ <b>Resuming your previous job…</b>\n\n"
-                f"📂 File: <code>{file_name}</code>\n"
-                f"🆔 Job: <code>{job_id}</code>\n\n"
-                f"The bot restarted while this file was being processed.\n"
-                f"Your task has been automatically resumed.",
+                f"╭━━━〔 ♻️ JOB RESUMED 〕━━━╮\n"
+                f"┃  🆔  <code>{job_id}</code>\n"
+                f"┃  📂  <code>{file_name[:40]}</code>\n"
+                f"┃  ⏱️  Queued {age_min:.0f} min ago\n"
+                f"┃  📡  Bot restarted — resuming…\n"
+                f"╰━━━━━━━━━━━━━━━━━━━━━━━━╯",
             )
         except Exception:
-            pass
+            pass   # User may have blocked the bot; don't abort the job
 
-        job = _Job(
-            job_id=job_id,
-            user_id=user_id,
-            message=message,
-            queued_at=queued_at,
-        )
+        job = _Job(job_id=job_id, user_id=user_id, message=message, queued_at=queued_at)
 
         async with _queue_lock:
             _user_jobs.setdefault(user_id, set()).add(job_id)
-            if len(_active_jobs) < CONCURRENT_JOBS:
+            if (manager.active_count() < manager.transmission_limit and
+                    manager.active_count() < manager.global_limit and
+                    manager.per_user_active(user_id) < manager.user_limit):
                 job.status = "downloading"
                 _active_jobs[job_id] = job
                 job.task = asyncio.create_task(
@@ -556,8 +623,12 @@ async def _restore_pending_jobs(client: Client) -> None:
                 job.status = "queued"
 
         restored += 1
+        await asyncio.sleep(0.3)   # Stagger to avoid boot-time burst
 
-    logger.info("[recovery] Recovery complete — resumed %d / %d job(s)", restored, len(pending))
+    logger.info(
+        "[recovery] Auto-rename recovery done — resumed %d, dropped %d / %d",
+        restored, dropped, len(auto_pending),
+    )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -701,24 +772,19 @@ async def _run_pipeline(client: Client, job: _Job) -> None:
 
         file_caption = (message.caption or "").strip()
 
-        # ── Choose client — reference-repo pattern ────────────────────────
-        # KEY INSIGHT (from working 4 GB reference bot):
-        #   DOWNLOAD: always use the regular bot. The bot is already a member
-        #   of the source chat so peer resolution never fails.  Pyrogram
-        #   MTProto has no 2 GB download cap for bot accounts.
-        #   UPLOAD >2 GB: userbot uploads to BIN_CHANNEL first, then
-        #   bot.copy_message() delivers to user — proven reference pattern.
-        #   UPLOAD ≤2 GB: bot sends directly (no userbot needed).
-        #
-        # Previous approach (userbot for both dl+ul) caused PEER_ID_INVALID
-        # because the userbot called get_messages() on chats it had never
-        # joined, while the bot was already in the chat.
+        # ── Client selection based on file size ──────────────────────────
+        # Rule: file_size <= 2 GB → Normal Bot Client
+        #       file_size >  2 GB → Premium String Session (userbot)
+        # Download: always bot (it's in the source chat; avoids PEER_ID_INVALID)
+        # Upload >2 GB: userbot → BIN_CHANNEL → bot.copy_message() → user
+        # Upload ≤2 GB: bot sends directly
         from config import Config as _Cfg
-        from helper.userbot import get_userbot, userbot_available
+        from helper.userbot import get_userbot, userbot_available, choose_client
         _file_size = getattr(file_obj, "file_size", 0) or 0
-        _large     = _file_size > _Cfg.BOT_MAX_SIZE
-        _dl_client = client   # bot always downloads — never switched to userbot
-        _ul_client = client   # default; overridden to userbot for large uploads
+        _TWO_GB    = _Cfg.BOT_MAX_SIZE   # 2 * 1024 * 1024 * 1024
+        _large     = _file_size > _TWO_GB
+        _dl_client = client   # bot always downloads
+        _ul_client = client   # default; overridden for large uploads
         _ub        = None
 
         if _large:
@@ -744,10 +810,10 @@ async def _run_pipeline(client: Client, job: _Job) -> None:
                 )
             _ub = await get_userbot()
             if _ub:
-                _ul_client = _ub   # userbot ONLY for upload relay; bot still downloads
+                _ul_client = _ub
                 logger.info(
-                    "[auto_rename] job=%s large file %s MB — bot downloads, userbot relays upload",
-                    job_id, _file_size // 1024 // 1024,
+                    "[auto_rename] job=%s  file_size=%.2f GB → using premium String Session for upload",
+                    job_id, _file_size / (1024**3),
                 )
             else:
                 return await message.reply_text(
@@ -756,6 +822,11 @@ async def _run_pipeline(client: Client, job: _Job) -> None:
                     "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
                     "Contact the admin to check STRING_SESSION."
                 )
+        else:
+            logger.info(
+                "[auto_rename] job=%s  file_size=%.2f GB → using normal bot",
+                job_id, _file_size / (1024**3),
+            )
 
         # ── ONE round-trip: all settings + premium + daily count ─────────────
         _ps             = await jishubotz.get_pipeline_settings(user_id)
@@ -839,7 +910,14 @@ async def _run_pipeline(client: Client, job: _Job) -> None:
         last_edit   = [0.0]
         c_time      = time.time()
 
+        _last_dl_bytes = [0]
+
         async def _prog(cur, total, smsg, start):
+            # Track bandwidth delta
+            delta = cur - _last_dl_bytes[0]
+            if delta > 0:
+                asyncio.create_task(_qm().record_download(delta))
+                _last_dl_bytes[0] = cur
             if time.time() - last_edit[0] < _PROGRESS_THROTTLE:
                 return
             last_edit[0] = time.time()
@@ -1133,13 +1211,15 @@ async def _run_pipeline(client: Client, job: _Job) -> None:
         try:
             _orig_for_log = file_caption if file_caption else file_name
             _log_cap = (
-                f"📂 Original File\n<code>{_orig_for_log}</code>\n\n"
-                f"➜ ✏️ Renamed File\n<code>{new_file_name_ps}</code>\n\n"
+                "╭━━━〔 📂 FILE INFO 〕━━━╮\n\n"
+                f"📂 Original:\n<code>{_orig_for_log}</code>\n\n"
+                f"➜ ✏️ Renamed:\n<code>{new_file_name_ps}</code>\n\n"
                 f"👤 User: {_uname_str}\n"
                 f"🆔 ID: <code>{user_id}</code>\n\n"
                 f"🆔 Job: <code>{job_id}</code>\n"
                 f"📦 Size: {humanbytes(actual_size)}\n"
-                f"📊 Status: Completed"
+                f"📊 Status: Completed\n\n"
+                "╰━━━━━━━━━━━━━━━━━━━━━━╯"
             )
             if _bin_sent:
                 # Already in BIN_CHANNEL — just update the caption
@@ -1332,37 +1412,57 @@ def _extract_episode_number(text: str):
     """Extract episode number from an anime filename string.
 
     Priority (highest → lowest):
-      1. S01E12 / S1E12               — standard SxEx (version suffix stripped)
-      2. S1 - 12 / S01 - 12 / S1-12  — season-dash-episode (version suffix stripped)
-      3. Episode 12 / EP12 / Ep12     — keyword forms (version suffix stripped)
-      4. E12 standalone / [E12]
-      5. X of Y
-      6. Bare number fallback — only AFTER globally stripping NUMvN → NUM
+      1. SxxEyy forms    — S01E07, S1E07, S01 E07, S01-E07, S01 - E07  (episode = yy)
+      2. xxEyy forms     — 01E02, 1E02, 01 E02, 01-E02  (episode = yy, NOT xx)
+      3. S1 - 12 forms   — season-dash-bare-number
+      4. Episode / EP / Ep keyword
+      5. Standalone E12 / [E12]
+      6. X of Y
+      7. Bare number fallback (after stripping vN version suffixes)
 
-    Rule: v1/v2/V2/v10/V20 … attached to an episode number mean VERSION, never EPISODE.
+    Rules:
+      • When an explicit episode marker (E/EP/Episode) is present it ALWAYS wins.
+      • vN/VN suffixes attached to episode numbers mean VERSION not EPISODE.
+      • Technical metadata (1080p, 10bit, x265, years …) is never an episode.
     """
     if not text:
         return None
 
-    # ── Explicit high-priority patterns, each strips trailing vN inline ───────
+    # ── Priority 1 & 2: patterns with explicit E marker ──────────────────────
+    # These are tried strictly in order; first non-skipped hit wins.
     explicit = [
-        # S01E12, S1E12, S01E12v2, S1E12 V3
-        re.compile(r'S\d+\s*[._-]?\s*E(\d+)(?:\s*[vV]\d+)?',        re.IGNORECASE),
-        # S1 - 12, S01 - 12, S1-12, S01-12  (+optional version suffix)
-        re.compile(r'S\d+\s*-\s*(\d+)(?:\s*[vV]\d+)?',               re.IGNORECASE),
-        # Episode 12, Episode 12v2
-        re.compile(r'\bEpisode\s+(\d+)(?:\s*[vV]\d+)?',               re.IGNORECASE),
-        # EP12, EP12v2, EP 12 V3
-        re.compile(r'\bEP\s*(\d+)(?:\s*[vV]\d+)?\b',                  re.IGNORECASE),
-        # E12 not immediately preceded/followed by other letters/digits, e.g. E12v2
-        re.compile(r'(?<![A-Za-z\d])E(\d+)(?:\s*[vV]\d+)?(?!\d)',    re.IGNORECASE),
-        # [E12] or (E12)
-        re.compile(r'[\[\(]E(\d+)(?:\s*[vV]\d+)?[\]\)]',              re.IGNORECASE),
-        # X of Y
-        re.compile(r'\b(\d+)\s*of\s*\d+\b',                           re.IGNORECASE),
+        # 1a. S01E07, S1E07 — no separator between Sxx and Eyy
+        re.compile(r'S(\d+)E(\d+)(?:\s*[vV]\d+)?',                   re.IGNORECASE),
+        # 1b. S01 E07, S1 E07 — space separator
+        re.compile(r'S(\d+)\s+E(\d+)(?:\s*[vV]\d+)?',                re.IGNORECASE),
+        # 1c. S01-E07, S01_E07, S01.E07
+        re.compile(r'S(\d+)[._-]E(\d+)(?:\s*[vV]\d+)?',              re.IGNORECASE),
+        # 1d. S01 - E07 (dash with spaces)
+        re.compile(r'S(\d+)\s*-\s*E(\d+)(?:\s*[vV]\d+)?',           re.IGNORECASE),
+        # 2a. 01E02, 1E02 — bare number then E+episode (no S prefix)
+        re.compile(r'(?<![A-Za-z\d])(\d+)E(\d+)(?:\s*[vV]\d+)?(?!\d)', re.IGNORECASE),
+        # 2b. 01 E02, 01-E02, 01 - E02 — bare number, whitespace/dash, E+episode
+        re.compile(r'(?<![A-Za-z\d])(\d+)\s*[-_.]?\s*E(\d+)(?:\s*[vV]\d+)?(?!\d)', re.IGNORECASE),
     ]
-
+    # Patterns 1a-1d capture (season, episode) — we want group 2 (episode)
+    # Patterns 2a-2b capture (prefix_num, episode) — we want group 2 (episode)
     for pat in explicit:
+        for m in pat.findall(text):
+            # m is always a 2-tuple (group1, group2) for all patterns above
+            raw = m[1] if isinstance(m, tuple) and len(m) >= 2 else m
+            try:
+                n = int(raw)
+                if 1 <= n <= 9999 and n not in _SKIP:
+                    return n
+            except ValueError:
+                pass
+
+    # ── Priority 3: S1 - 12, S01-12, S01 12 (season-dash-bare-episode) ────────
+    season_bare = [
+        re.compile(r'S\d+\s*-\s*(\d+)(?:\s*[vV]\d+)?',              re.IGNORECASE),
+        re.compile(r'S\d+[._]+(\d+)(?:\s*[vV]\d+)?',                  re.IGNORECASE),
+    ]
+    for pat in season_bare:
         for m in pat.findall(text):
             raw = m[0] if isinstance(m, tuple) else m
             try:
@@ -1372,10 +1472,49 @@ def _extract_episode_number(text: str):
             except ValueError:
                 pass
 
-    # ── Fallback: bare standalone number, but strip NUMvN first ──────────────
-    # "12v2" becomes "12 " so the fallback finds 12 not 2.
-    cleaned = _strip_version_suffix(text)
+    # ── Priority 4: keyword forms ─────────────────────────────────────────────
+    keyword = [
+        re.compile(r'\bEpisode\s+(\d+)(?:\s*[vV]\d+)?',              re.IGNORECASE),
+        re.compile(r'\bEP\s*(\d+)(?:\s*[vV]\d+)?\b',                 re.IGNORECASE),
+    ]
+    for pat in keyword:
+        for m in pat.findall(text):
+            raw = m[0] if isinstance(m, tuple) else m
+            try:
+                n = int(raw)
+                if 1 <= n <= 9999 and n not in _SKIP:
+                    return n
+            except ValueError:
+                pass
 
+    # ── Priority 5: standalone E12 / [E12] ───────────────────────────────────
+    standalone_e = [
+        re.compile(r'(?<![A-Za-z\d])E(\d+)(?:\s*[vV]\d+)?(?!\d)',   re.IGNORECASE),
+        re.compile(r'[\[\(]E(\d+)(?:\s*[vV]\d+)?[\]\)]',             re.IGNORECASE),
+    ]
+    for pat in standalone_e:
+        for m in pat.findall(text):
+            raw = m[0] if isinstance(m, tuple) else m
+            try:
+                n = int(raw)
+                if 1 <= n <= 9999 and n not in _SKIP:
+                    return n
+            except ValueError:
+                pass
+
+    # ── Priority 6: X of Y ────────────────────────────────────────────────────
+    m = re.search(r'\b(\d+)\s*of\s*\d+\b', text, re.IGNORECASE)
+    if m:
+        try:
+            n = int(m.group(1))
+            if 1 <= n <= 9999 and n not in _SKIP:
+                return n
+        except ValueError:
+            pass
+
+    # ── Priority 7: bare standalone number fallback ───────────────────────────
+    # Strip vN suffixes first so "12v2" → "12" before scanning.
+    cleaned = _strip_version_suffix(text)
     fallback = re.compile(
         r'(?:^|[^0-9A-Za-z])(\d{1,4})(?:[^0-9A-Za-z]|$)(?!' + _QPAT + r')',
         re.IGNORECASE,

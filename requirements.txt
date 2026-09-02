@@ -17,3 +17,4 @@ aiohttp               # Health-check web server (GET /) + Telegraph API calls fo
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
 pytz                  # Timezone support — IST timestamps in log channel messages
+psutil

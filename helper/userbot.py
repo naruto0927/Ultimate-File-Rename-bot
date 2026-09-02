@@ -3,16 +3,16 @@ helper/userbot.py
 ──────────────────
 Lazily initialised Pyrogram userbot client used to handle files > 2 GB.
 
+Client selection rule
+─────────────────────
+    file_size <= 2 GB  →  Normal Bot Client
+    file_size >  2 GB  →  Premium String Session (userbot)
+
 Usage
 -----
-    from helper.userbot import get_userbot, userbot_available
+    from helper.userbot import get_userbot, userbot_available, choose_client
 
-    if userbot_available():
-        ub = await get_userbot()
-        await ub.download_media(...)
-
-The client is started once and reused across calls. If STRING_SESSION is not
-set the module stays dormant and userbot_available() returns False.
+    client_for_download = await choose_client(bot_client, file_size)
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from pyrogram import Client
 from config import Config
 
 logger = logging.getLogger(__name__)
+
+_TWO_GB: int = 2 * 1024 * 1024 * 1024   # 2,147,483,648 bytes
 
 _userbot: Optional[Client] = None
 _started: bool = False
@@ -54,7 +56,7 @@ async def get_userbot() -> Optional[Client]:
             api_id=Config.API_ID,
             api_hash=Config.API_HASH,
             session_string=Config.STRING_SESSION,
-            no_updates=True,      # we only use it for file transfer, not handling updates
+            no_updates=True,      # only used for file transfer
             in_memory=True,
         )
         await _userbot.start()
@@ -79,3 +81,47 @@ async def stop_userbot() -> None:
             pass
         _userbot = None
         _started = False
+
+
+async def choose_client(
+    bot_client: Client,
+    file_size: int,
+    job_id: str = "?",
+) -> tuple[Client, bool]:
+    """
+    Select the appropriate Pyrogram client based on file_size.
+
+    Returns:
+        (client, is_userbot)
+
+    Rules:
+        file_size <= 2 GB  →  (bot_client, False)
+        file_size >  2 GB  →  (userbot,    True)   if userbot available
+
+    Logs which client was chosen.
+    Raises RuntimeError if >2 GB but userbot is unavailable.
+    """
+    size_mb = file_size / (1024 * 1024)
+    size_gb = file_size / (1024 * 1024 * 1024)
+
+    if file_size <= _TWO_GB:
+        logger.info(
+            "[client_select] job=%s  file_size=%.2f GB → using normal bot",
+            job_id, size_gb,
+        )
+        return bot_client, False
+
+    # > 2 GB — must use userbot
+    logger.info(
+        "[client_select] job=%s  file_size=%.2f GB → using premium String Session",
+        job_id, size_gb,
+    )
+
+    if not userbot_available():
+        raise RuntimeError("File > 2 GB but STRING_SESSION is not configured.")
+
+    ub = await get_userbot()
+    if ub is None:
+        raise RuntimeError("File > 2 GB but userbot failed to start — check STRING_SESSION.")
+
+    return ub, True

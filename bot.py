@@ -65,6 +65,9 @@ class Bot(Client):
         # ── Restore persisted limits from DB (including transmission_limit) ────
         from plugins.file_rename import load_limits_from_db
         await load_limits_from_db()
+        # Also sync the central QueueManager (already done inside load_limits_from_db)
+        from helper.queue_manager import qm as _qm_init
+        await _qm_init().load_from_db()
         # load_limits_from_db also rebuilds _transmission_sem with the DB value,
         # so Pyrogram's own max_concurrent_transmissions no longer needs to match —
         # our semaphore is the real gate. But keep them in sync for clarity.

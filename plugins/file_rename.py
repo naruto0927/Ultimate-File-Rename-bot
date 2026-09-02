@@ -31,7 +31,8 @@ from helper.ffmpeg import (
     run_blocking,
     take_screen_shot,
 )
-from helper.utils import add_prefix_suffix, convert, humanbytes, TimeFormatter
+from helper.utils import add_prefix_suffix, convert, humanbytes
+from helper.queue_manager import qm as _qm, TimeFormatter
 from messages import log, Msg
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,21 @@ _pending:            dict[int, str]    = {}   # msg_id → exact user filename
 _file_cache:         dict[int, object] = {}   # msg_id → original file Message
 _upload_type_cache:  dict[int, str]    = {}   # msg_id → callback_data string
 _manual_tasks:       dict[str, object] = {}   # job_id → asyncio.Task (manual pipeline)
+_mr_counter_val:     int               = 0    # sequential manual-rename job counter
+_mr_counter_lock     = asyncio.Lock()
+
+
+async def _new_mr_job_id() -> str:
+    """Return next sequential manual-rename job ID like mr000001."""
+    global _mr_counter_val
+    async with _mr_counter_lock:
+        _mr_counter_val += 1
+        return f"mr{_mr_counter_val:06d}"
+
+
+def _mr_counter() -> int:
+    """Synchronous shortcut — only safe to call from async context as a stub."""
+    return _mr_counter_val
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -80,7 +96,7 @@ def get_transmission_sem() -> asyncio.Semaphore:
 async def load_limits_from_db() -> None:
     """
     Load persisted limits from MongoDB on bot startup.
-    Also rebuilds _transmission_sem so the value survives restarts.
+    Also rebuilds _transmission_sem and syncs QueueManager.
     Call once from bot.py after the client starts.
     """
     global _global_limit, _user_limit, _transmission_limit, _transmission_sem
@@ -90,12 +106,113 @@ async def load_limits_from_db() -> None:
         _user_limit         = u
         _transmission_limit = t
         _transmission_sem   = asyncio.Semaphore(t)
+        # Sync the central QueueManager
+        manager = _qm()
+        await manager._apply_limits(t, g, u)
         logger.info(
             f"[limits] Loaded from DB → global={g}, user={u}, "
             f"auto_daily={_auto}, transmission={t}, manual_daily={_manual}"
         )
     except Exception as e:
         logger.warning(f"[limits] Could not load from DB, using defaults: {e}")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Manual-rename restart recovery
+# ══════════════════════════════════════════════════════════════════════════════
+
+_MANUAL_JOB_MAX_AGE: int = 86_400   # 24 hours — same policy as auto-rename
+
+async def restore_manual_jobs(bot: "Client") -> None:
+    """
+    On startup: reload every manual-rename job that was in-flight when the bot
+    restarted, and re-present it to the user so they can re-confirm or cancel.
+
+    We cannot fully resume a manual rename automatically because the confirm
+    callback (upload_type choice) is ephemeral — the callback message may have
+    expired. Instead we:
+      1. Notify the user which files were interrupted.
+      2. Ask them to re-send the file if they still want to rename it.
+      3. Clean up the DB record.
+
+    This is intentionally conservative: replaying an upload_type callback
+    against an old message_id is unreliable. The honest UX is to inform
+    and let the user decide.
+    """
+    await asyncio.sleep(3)   # after auto-rename restore
+
+    logger.info("[mr-recovery] Checking for interrupted manual-rename jobs...")
+
+    try:
+        pending = await jishubotz.load_all_pending_jobs()
+    except Exception as e:
+        logger.error("[mr-recovery] Failed to load pending jobs: %s", e)
+        return
+
+    now = time.time()
+    manual_pending = []
+    for doc in pending:
+        if doc.get("job_type", "auto") != "manual":
+            continue
+        age = now - float(doc.get("queued_at", now))
+        if age > _MANUAL_JOB_MAX_AGE:
+            logger.info("[mr-recovery] Dropping stale manual job %s (age %.1f h)", doc["_id"], age / 3600)
+            asyncio.create_task(jishubotz.delete_pending_job(doc["_id"]))
+            continue
+        manual_pending.append(doc)
+
+    if not manual_pending:
+        logger.info("[mr-recovery] No interrupted manual-rename jobs found")
+        return
+
+    logger.info("[mr-recovery] Found %d interrupted manual job(s)", len(manual_pending))
+
+    notified: set[int] = set()
+
+    for doc in manual_pending:
+        job_id      = doc["_id"]
+        user_id     = int(doc["user_id"])
+        chat_id     = int(doc["chat_id"])
+        file_name   = doc.get("file_name", "unknown")
+        new_fname   = doc.get("new_filename", "")
+        queued_at   = float(doc.get("queued_at", now))
+        age_min     = (now - queued_at) / 60
+
+        # Notify once per user even if they had multiple jobs
+        header_needed = user_id not in notified
+        notified.add(user_id)
+
+        try:
+            header = (
+                "╭━━━〔 ⚠️ RENAME INTERRUPTED 〕━━━╮\n"
+                "┃  The bot restarted mid-rename.\n"
+                "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+            ) if header_needed else ""
+
+            await bot.send_message(
+                chat_id,
+                f"{header}"
+                f"╭━━━〔 🔁 MANUAL JOB LOST 〕━━━╮\n"
+                f"┃  🆔  <code>{job_id}</code>\n"
+                f"┃  📂  <code>{file_name[:40]}</code>\n"
+                + (f"┃  ✏️   → <code>{new_fname[:40]}</code>\n" if new_fname else "")
+                + f"┃  ⏱️  {age_min:.0f} min ago\n"
+                f"┃\n"
+                f"┃  Re-send the file to rename it again.\n"
+                f"╰━━━━━━━━━━━━━━━━━━━━━━━━╯",
+            )
+        except Exception as _ne:
+            logger.warning("[mr-recovery] Could not notify user %s: %s", user_id, _ne)
+
+        # Clean up DB record — job cannot be auto-resumed
+        try:
+            await jishubotz.delete_pending_job(job_id)
+        except Exception:
+            pass
+
+        await asyncio.sleep(0.2)
+
+    logger.info("[mr-recovery] Manual-rename recovery complete — notified for %d job(s)", len(manual_pending))
 
 
 def _active_jobs() -> int:
@@ -154,6 +271,7 @@ async def cmd_setlimit(client: Client, message: Message):
     if scope == "global":
         _global_limit = n
         await jishubotz.set_limits(global_limit=n)
+        await _qm().set_global(n)
         await message.reply_text(
             f"╭━━━〔 ⚙️ GLOBAL LIMIT UPDATED 〕━━━╮\n"
             f"┃  ⚡  Scope      ·  Global concurrent slots\n"
@@ -164,6 +282,7 @@ async def cmd_setlimit(client: Client, message: Message):
     elif scope == "user":
         _user_limit = n
         await jishubotz.set_limits(user_limit=n)
+        await _qm().set_user(n)
         await message.reply_text(
             f"╭━━━〔 ⚙️ USER LIMIT UPDATED 〕━━━╮\n"
             f"┃  ⚡  Scope      ·  Per-user concurrent slots\n"
@@ -194,6 +313,8 @@ async def cmd_setlimit(client: Client, message: Message):
         _transmission_limit = n
         _transmission_sem   = asyncio.Semaphore(n)
         await jishubotz.set_limits(transmission_limit=n)
+        # Live-update the central QueueManager so queued jobs can start immediately
+        await _qm().set_transmission(n)
         await message.reply_text(
             f"╭━━━〔 ⚙️ TRANSMISSION LIMIT UPDATED 〕━━━╮\n"
             f"┃  ⚡  Scope      ·  Concurrent Pyrogram transfers\n"
@@ -210,23 +331,29 @@ async def cmd_setlimit(client: Client, message: Message):
 
 @Client.on_message(filters.command("getlimit") & filters.user(Config.ADMIN))
 async def cmd_getlimit(client: Client, message: Message):
-    active       = _active_jobs()
+    manager = _qm()
     db_g, db_u, db_auto, db_t, db_manual = await jishubotz.get_limits()
-    sem_waiting  = max(0, _transmission_limit - _transmission_sem._value)
+    t_lim    = manager.transmission_limit
+    t_active = manager.active_count()
+    t_avail  = manager.available_slots()
+    in_sync  = (db_g == manager.global_limit and db_u == manager.user_limit
+                and db_t == t_lim)
+
+    # Per-user breakdown from QueueManager internal state
     per_user_lines = "\n".join(
-        f"┃  🆔  <code>{uid}</code>  ·  {cnt} job{'s' if cnt != 1 else ''}"
-        for uid, cnt in _user_active.items()
-    ) or "┃  └  <i>None</i>"
-    in_sync = (db_g == _global_limit and db_u == _user_limit and db_t == _transmission_limit)
+        f"┃  └ 🆔 <code>{uid}</code>  ·  {cnt} active"
+        for uid, cnt in manager._user_active.items()
+    ) or "┃  └ None"
+
     await message.reply_text(
         f"╭━━━〔 ⚙️ LIMITS 〕━━━╮\n"
-        f"┃  🌐  Global concurrent    ·  <code>{_global_limit}</code>\n"
-        f"┃  👤  Per-user concurrent  ·  <code>{_user_limit}</code>\n"
+        f"┃  🌐  Global concurrent    ·  <code>{manager.global_limit}</code>\n"
+        f"┃  👤  Per-user concurrent  ·  <code>{manager.user_limit}</code>\n"
         f"┃  ✏️  Manual rename/day    ·  <code>{db_manual}</code> (free users)\n"
         f"┃  🔄  Auto-rename/day      ·  <code>{db_auto}</code> (free users)\n"
-        f"┃  📡  Transmission slots   ·  <code>{_transmission_limit}</code> "
-        f"(<code>{sem_waiting}</code> in use)\n"
-        f"┃  ⚡  Active rename jobs   ·  <code>{active}</code>\n"
+        f"┃  📡  Transmission slots   ·  <code>{t_lim}</code> "
+        f"(<code>{t_active}</code> in use)\n"
+        f"┃  ⚡  Active rename jobs   ·  <code>{t_active}</code>\n"
         f"┃  💾  DB in sync           ·  {'✅' if in_sync else '⚠️ Mismatch'}\n"
         f"╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
         f"<b>Active per user:</b>\n{per_user_lines}"
@@ -235,47 +362,122 @@ async def cmd_getlimit(client: Client, message: Message):
 
 @Client.on_message(filters.command("jobs") & filters.user(Config.ADMIN))
 async def cmd_jobs(client: Client, message: Message):
-    # Collect manual rename jobs
-    manual_jobs = dict(_user_active)
-    
-    # Collect auto rename jobs
+    """Admin-facing /jobs — detailed view of all active + queued jobs."""
     try:
-        from plugins.auto_rename import _active_jobs as auto_jobs
-        auto_by_user = {}
-        for job in auto_jobs.values():
-            uid = job.user_id
-            auto_by_user[uid] = auto_by_user.get(uid, 0) + 1
-    except Exception:
-        auto_by_user = {}
-    
-    # Merge both
-    all_jobs = {}
-    for uid, cnt in manual_jobs.items():
-        all_jobs[uid] = all_jobs.get(uid, 0) + cnt
-    for uid, cnt in auto_by_user.items():
-        all_jobs[uid] = all_jobs.get(uid, 0) + cnt
-    
-    total_active = sum(all_jobs.values())
-    
-    if not all_jobs:
-        return await message.reply_text(
-            "╭━━━〔 📋 ACTIVE JOBS 〕━━━╮\n"
-            "┃  ✨  No active jobs right now.\n"
-            "╰━━━━━━━━━━━━━━━━━━━━━━━━╯"
+        from plugins.auto_rename import (
+            _active_jobs as _ar_active,
+            _waiting_queue as _ar_queue,
         )
-    
-    per_user_lines = "\n".join(
-        f"┃  👤  <code>{uid}</code>  ·  {cnt} job{'s' if cnt != 1 else ''}"
-        for uid, cnt in sorted(all_jobs.items(), key=lambda x: -x[1])
+    except Exception:
+        _ar_active = {}
+        _ar_queue  = []
+
+    manager   = _qm()
+    t_lim     = manager.transmission_limit
+    t_active  = manager.active_count()
+    t_queued  = len(list(_ar_queue))
+    t_avail   = manager.available_slots()
+
+    lines = ["╭━━━〔 📋 TASK QUEUE 〕━━━╮"]
+
+    icon_map = {"downloading": "↓", "uploading": "↑", "processing": "⚙", "done": "✓"}
+
+    def _trim_name(n, maxlen=42):
+        return n if len(n) <= maxlen else n[:maxlen-1] + "…"
+
+    # Active jobs
+    for jid, job in sorted(_ar_active.items()):
+        icon = icon_map.get(job.status, "·")
+        name = _trim_name(job.short_name())
+        lines.append(f"<code>{jid}</code>  {icon}  {job.status.upper()}")
+        lines.append(f"   <i>{name}</i>")
+        lines.append("")
+
+    # Queued jobs
+    for pos, job in enumerate(list(_ar_queue), start=1):
+        name = _trim_name(job.short_name())
+        lines.append(f"<code>{job.job_id}</code>  ·  queued  ·  pos {pos}")
+        lines.append(f"   <i>{name}</i>")
+        lines.append("")
+
+    if t_active == 0 and t_queued == 0:
+        lines.append("┃  ✨  No active or queued jobs.")
+
+    lines.append("╰━━━━━━━━━━━━━━━━━━━━━━━━╯")
+    lines.append("")
+    lines.append(
+        f"📡  Transmission: <code>{t_active}/{t_lim}</code>  "
+        f"·  Queued: <code>{t_queued}</code>  "
+        f"·  Free: <code>{t_avail}</code>"
     )
-    
+
     await message.reply_text(
-        f"╭━━━〔 📋 ACTIVE JOBS 〕━━━╮\n"
-        f"┃  ⚡  Total  ·  <code>{total_active}</code> / <code>{_global_limit}</code>\n"
-        f"┃  📊  Manual + Auto\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        f"<b>Per-user breakdown:</b>\n{per_user_lines}"
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("🔄 Refresh", callback_data="admin_jobs_refresh"),
+        ]]),
     )
+
+
+@Client.on_callback_query(filters.regex(r"^admin_jobs_refresh$"))
+async def cb_admin_jobs_refresh(client: Client, update):
+    if update.from_user.id not in Config.ADMIN:
+        return await update.answer("⛔ Admin only.", show_alert=True)
+    try:
+        from plugins.auto_rename import (
+            _active_jobs as _ar_active,
+            _waiting_queue as _ar_queue,
+        )
+    except Exception:
+        _ar_active = {}
+        _ar_queue  = []
+
+    manager   = _qm()
+    t_lim     = manager.transmission_limit
+    t_active  = manager.active_count()
+    t_queued  = len(list(_ar_queue))
+    t_avail   = manager.available_slots()
+
+    lines = ["╭━━━〔 📋 TASK QUEUE 〕━━━╮"]
+    icon_map = {"downloading": "↓", "uploading": "↑", "processing": "⚙", "done": "✓"}
+
+    def _trim_name(n, maxlen=42):
+        return n if len(n) <= maxlen else n[:maxlen-1] + "…"
+
+    for jid, job in sorted(_ar_active.items()):
+        icon = icon_map.get(job.status, "·")
+        name = _trim_name(job.short_name())
+        lines.append(f"<code>{jid}</code>  {icon}  {job.status.upper()}")
+        lines.append(f"   <i>{name}</i>")
+        lines.append("")
+
+    for pos, job in enumerate(list(_ar_queue), start=1):
+        name = _trim_name(job.short_name())
+        lines.append(f"<code>{job.job_id}</code>  ·  queued  ·  pos {pos}")
+        lines.append(f"   <i>{name}</i>")
+        lines.append("")
+
+    if t_active == 0 and t_queued == 0:
+        lines.append("┃  ✨  No active or queued jobs.")
+
+    lines.append("╰━━━━━━━━━━━━━━━━━━━━━━━━╯")
+    lines.append("")
+    lines.append(
+        f"📡  Transmission: <code>{t_active}/{t_lim}</code>  "
+        f"·  Queued: <code>{t_queued}</code>  "
+        f"·  Free: <code>{t_avail}</code>"
+    )
+
+    try:
+        await update.message.edit_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🔄 Refresh", callback_data="admin_jobs_refresh"),
+            ]]),
+        )
+        await update.answer("✅ Refreshed")
+    except Exception:
+        await update.answer("No changes.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -872,7 +1074,7 @@ async def _pipeline(bot, update, user_id: int, chat_id: int, locked_thumb_id: st
             f"❌ <b>Internal Error</b>\nPrefix/Suffix failed: <code>{e}</code>"
         )
 
-    job_id       = f"{user_id}_{int(time.time() * 1000)}"
+    job_id       = await _new_mr_job_id()
     dl_dir       = f"downloads/{job_id}"
     os.makedirs(dl_dir, exist_ok=True)
 
@@ -883,6 +1085,28 @@ async def _pipeline(bot, update, user_id: int, chat_id: int, locked_thumb_id: st
     file           = update.message.reply_to_message
     ph_path        = None
     _bool_metadata = False
+
+    # ── Persist to MongoDB so this job survives a restart ─────────────────
+    _orig_fname_mr = getattr(
+        getattr(file, file.media.value, None) if file.media else None,
+        "file_name", None,
+    ) or "unknown"
+    _username_mr = getattr(getattr(update, "from_user", None), "username", None) or ""
+    try:
+        await jishubotz.save_pending_job(
+            job_id        = job_id,
+            user_id       = user_id,
+            chat_id       = chat_id,
+            message_id    = file.id,           # the MEDIA message, not the callback
+            file_name     = _orig_fname_mr,
+            queued_at     = time.time(),
+            username      = _username_mr,
+            job_type      = "manual",
+            new_filename  = new_filename,
+            upload_type   = upload_type,
+        )
+    except Exception as _pe:
+        logger.warning("[pipeline] save_pending_job failed job=%s: %s", job_id, _pe)
 
     logger.info(
         "▶ PIPELINE START  user=%s  filename=%s  job=%s  active_total=%s",
@@ -1154,6 +1378,11 @@ async def _pipeline(bot, update, user_id: int, chat_id: int, locked_thumb_id: st
 
     finally:
         _manual_tasks.pop(job_id, None)
+        # Remove persistent record — job is done (success / error / cancel)
+        try:
+            await jishubotz.delete_pending_job(job_id)
+        except Exception as _dpe:
+            logger.warning("[pipeline] delete_pending_job failed job=%s: %s", job_id, _dpe)
         if ph_path:
             _safe_remove(ph_path)
         if _bool_metadata:
@@ -1169,9 +1398,24 @@ async def _pipeline(bot, update, user_id: int, chat_id: int, locked_thumb_id: st
 _msg_last_edit: dict[int, float] = {}
 
 
+_pipeline_progress_prev: dict = {}   # job_id → last bytes seen
+
 async def _pipeline_progress(current: int, total: int, job_id: str, status_label: str, ms, _start, reply_markup=None):
     import math
     from helper.utils import humanbytes, TimeFormatter
+    from helper.queue_manager import qm as _qm_bw
+
+    # Bandwidth tracking
+    prev = _pipeline_progress_prev.get(job_id, 0)
+    delta = current - prev
+    if delta > 0:
+        _pipeline_progress_prev[job_id] = current
+        if status_label == "Downloading":
+            asyncio.create_task(_qm_bw().record_download(delta))
+        else:
+            asyncio.create_task(_qm_bw().record_upload(delta))
+    if current >= total:
+        _pipeline_progress_prev.pop(job_id, None)
 
     now  = time.time()
     diff = now - _start
@@ -1267,21 +1511,20 @@ async def _dump_to_channel(
         except Exception:
             username_str = "No Username"
 
-    # Build caption
-    parts = []
-    if original_name:
-        parts.append(f"📂 Original File\n<code>{original_name}</code>")
-    if new_name:
-        parts.append(f"➜ ✏️ Renamed File\n<code>{new_name}</code>")
-    parts.append(f"👤 User: {username_str}\n🆔 ID: <code>{user_id}</code>")
-    meta = []
-    if job_id:
-        meta.append(f"🆔 Job: <code>{job_id}</code>")
-    if file_size:
-        meta.append(f"📦 Size: {_hb(file_size)}")
-    meta.append("📊 Status: Completed")
-    parts.append("\n".join(meta))
-    dump_caption = "\n\n".join(parts)
+    # Build caption in the new rich format
+    size_str = _hb(file_size) if file_size else "N/A"
+    job_str  = f"<code>{job_id}</code>" if job_id else "N/A"
+    dump_caption = (
+        "╭━━━〔 📂 FILE INFO 〕━━━╮\n\n"
+        f"📂 Original:\n<code>{original_name or 'N/A'}</code>\n\n"
+        f"➜ ✏️ Renamed:\n<code>{new_name or 'N/A'}</code>\n\n"
+        f"👤 User: {username_str}\n"
+        f"🆔 ID: <code>{user_id}</code>\n\n"
+        f"🆔 Job: {job_str}\n"
+        f"📦 Size: {size_str}\n"
+        f"📊 Status: Completed\n\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━╯"
+    )
 
     try:
         await bot.copy_message(

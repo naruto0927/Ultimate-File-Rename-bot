@@ -594,16 +594,24 @@ class Database:
         job_id: str, user_id: int, chat_id: int,
         message_id: int, file_name: str, queued_at: float,
         username: str = "",
+        job_type: str = "auto",          # "auto" | "manual"
+        new_filename: str = "",          # desired output name (manual rename)
+        upload_type: str = "",           # "document" | "video" etc (manual rename)
+        format_template: str = "",       # user's rename template (auto rename)
     ) -> None:
         await self.jishubotz.pending_jobs.update_one(
             {"_id": job_id},
             {"$set": {
-                "user_id":    int(user_id),
-                "chat_id":    int(chat_id),
-                "message_id": int(message_id),
-                "file_name":  str(file_name),
-                "queued_at":  float(queued_at),
-                "username":   str(username) if username else "",
+                "user_id":         int(user_id),
+                "chat_id":         int(chat_id),
+                "message_id":      int(message_id),
+                "file_name":       str(file_name),
+                "queued_at":       float(queued_at),
+                "username":        str(username) if username else "",
+                "job_type":        str(job_type),
+                "new_filename":    str(new_filename),
+                "upload_type":     str(upload_type),
+                "format_template": str(format_template),
             }},
             upsert=True,
         )
