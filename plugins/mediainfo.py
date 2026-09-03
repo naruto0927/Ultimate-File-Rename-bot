@@ -553,8 +553,8 @@ async def _upload_to_telegraph(title: str, nodes: list, bot_username: str) -> st
                     data={
                         "access_token": _telegraph_token,
                         "title":        page_title,
-                        "author_name":  f"@{bot_username}",
-                        "author_url":   f"https://t.me/{bot_username}",
+                        "author_name":  f"@naruto0927",
+                        "author_url":   f"https://t.me/naruto0927",
                         "content":      nodes_json,
                     },
                 ) as r:
