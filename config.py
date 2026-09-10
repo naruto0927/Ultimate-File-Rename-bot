@@ -13,7 +13,7 @@ class Config:
     ADMIN        = list(map(int, os.environ.get("ADMIN", "6672752177 1828405916 6036204575 1456749837").split()))
 
     # ── Storage ───────────────────────────────────────────────────────────────
-    DB_URL=os.environ.get("DB_URL","")
+    DB_URL       = os.environ.get("DB_URL", "")
     DB_NAME      = os.environ.get("DB_NAME", "RenameBot")
     LOG_CHANNEL  = int(os.environ.get("LOG_CHANNEL", "-1002585613766"))
     BIN_CHANNEL  = int(os.environ.get("BIN_CHANNEL", "-1002585613766"))
@@ -29,7 +29,7 @@ class Config:
     BOT_UPTIME         = __import__('time').time()   # set at import time
 
     # ── Large-file userbot (optional) ─────────────────────────────────────────
-    STRING_SESSION = os.environ.get("STRING_SESSION", "BQEzvOwAi036OMRIrmxK7TQfSGDkc7JmJaGWHu4adLmRmbsegS9xoThlkY-uyoNijCWRE8Rvvim10YipiUMoH4C4H1vC-uyyNxoLMzVies4GVzzc71yypslWWind40t2VahWtpi-pXl_Cfyl1dvPLj_3Kq3YBwp9Txrd-tRMM04X1SFr6vqm9gEiVxUOsym7jqCvZbo7zi4OHCcju1O5UMvXanDdOm84Wt-e-8wIcDa9Y0GCdI5HSgbneSPjharyTylr9m4iGbQAlEvLy0rihl44ag4Si1VGCX84OZjh39yMpuma42GavHTYZgKBKrTdiN26OXrtxyPuTQT4G02TCXlwcoP_vQAAAAGiujauAA")
+    STRING_SESSION = os.environ.get("STRING_SESSION", "")
     BOT_MAX_SIZE   = 2000 * 1024 * 1024   # 2 GB — standard bot limit
     USER_MAX_SIZE  = 4000 * 1024 * 1024   # 4 GB — userbot / TG Premium limit
 
