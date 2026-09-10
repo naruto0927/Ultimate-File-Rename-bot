@@ -1,156 +1,128 @@
-"""
-config.py  —  Bot configuration and all UI text strings.
-"""
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+import re, os, time
+id_pattern = re.compile(r'^.\d+$') 
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+class Config(object):
+    # pyro client config
+    API_ID    = os.environ.get("API_ID", "")
+    API_HASH  = os.environ.get("API_HASH", "")
+    BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+    PORT = os.environ.get("PORT", "8980")
 
-import os
+    # database config
+    DB_NAME = os.environ.get("DB_NAME", "RexBots")     
+    DB_URL  = os.environ.get("DB_URL", "")
+
+    # rename job queue / FloodWait handling config (all optional, sane defaults)
+    WORKER_COUNT = int(os.environ.get("WORKER_COUNT", "2"))
+    PROGRESS_UPDATE_INTERVAL = float(os.environ.get("PROGRESS_UPDATE_INTERVAL", "3"))
+    MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "5"))
+ 
+    # other configs
+    ADMIN_URL = "https://t.me/adityaabhinav"
+    DUMP_CHANNEL = os.environ.get("DUMP_CHANNEL", "-1002257657458")
+    DUMP = True
+    BOT_UPTIME  = time.time()
+    START_PIC   = os.environ.get("START_PIC", "https://ibb.co/Cs0zsrCn")
+    LEADERBOARD_PIC = os.environ.get("LEADERBOARD_PIC", "https://ibb.co/RGx4RmDg")
+    OWNER_ID = int(os.environ.get("OWNER_ID", "6701907262"))
+    SUPPORT_CHAT = int(os.environ.get("SUPPORT_CHAT", "-1002871570975"))
+    LOG_CHANNEL = int(os.environ.get("LOG_CHANNEL", ""))
+    FSUB_PIC = os.environ.get("FSUB_PIC", "")
+    BOT_USERNAME = os.environ.get("BOT_USERNAME", "")
+    LEADERBOARD_DELETE_TIMER = 30
+    # wes response configuration     
+    WEBHOOK = bool(os.environ.get("WEBHOOK", "True"))
+    
+    #========================================================================================   
+    START_TXT = """<b>ʜᴇʏ! {mention}  
+
+» ɪ ᴀᴍ ᴀᴅᴠᴀɴᴄᴇᴅ ʀᴇɴᴀᴍᴇ ʙᴏᴛ! ᴡʜɪᴄʜ ᴄᴀɴ ᴀᴜᴛᴏʀᴇɴᴀᴍᴇ ʏᴏᴜʀ ғɪʟᴇs ᴡɪᴛʜ ᴄᴜsᴛᴏᴍ ᴄᴀᴘᴛɪᴏɴ ᴀɴᴅ ᴛʜᴜᴍʙɴᴀɪʟ ᴀɴᴅ ᴀʟsᴏ sᴇǫᴜᴇɴᴄᴇ ᴛʜᴇᴍ ᴘᴇʀғᴇᴄᴛʟʏ.I ᴀʟsᴏ ʜᴀᴠᴇ sᴇᴀsᴏɴ, ᴀᴜᴅɪᴏ, ǫᴜᴀʟɪᴛʏ, ᴇᴘɪsᴏᴅᴇ ᴇxᴛʀᴀᴄᴛɪᴏɴ sʏsᴛᴇᴍ ᴀɴᴅ ᴀʟsᴏ sᴜᴘᴘᴏʀᴛs ᴀᴅᴠᴀɴᴄᴇ ғᴇᴀᴛᴜʀᴇs.</b>"""
+    
+    FILE_NAME_TXT = """<b>» <u>sᴇᴛᴜᴘ ᴀᴜᴛᴏ ʀᴇɴᴀᴍᴇ ғᴏʀᴍᴀᴛ</u></b>
+
+<b>ᴠᴀʀɪᴀʙʟᴇꜱ :</b>
+➲ ᴇᴘɪꜱᴏᴅᴇ - ᴛᴏ ʀᴇᴘʟᴀᴄᴇ ᴇᴘɪꜱᴏᴅᴇ ɴᴜᴍʙᴇʀ
+➲ ǫᴜᴀʟɪᴛʏ - ᴛᴏ ʀᴇᴘʟᴀᴄᴇ ǫᴜᴀʟɪᴛʏ
+
+<b>‣ ꜰᴏʀ ᴇx:- </b> <code> /autorename Your Anime Name Here [SSeason] [EPEpisode] [Quality] [Audio] @Seishiro_atanime </code>
+
+<b>‣ /Autorename: ʀᴇɴᴀᴍᴇ ʏᴏᴜʀ ᴍᴇᴅɪᴀ ꜰɪʟᴇꜱ ʙʏ ɪɴᴄʟᴜᴅɪɴɢ 'ᴇᴘɪꜱᴏᴅᴇ' ᴀɴᴅ 'ǫᴜᴀʟɪᴛʏ' ᴠᴀʀɪᴀʙʟᴇꜱ ɪɴ ʏᴏᴜʀ ᴛᴇxᴛ, ᴛᴏ ᴇxᴛʀᴀᴄᴛ ᴇᴘɪꜱᴏᴅᴇ ᴀɴᴅ ǫᴜᴀʟɪᴛʏ ᴘʀᴇꜱᴇɴᴛ ɪɴ ᴛʜᴇ ᴏʀɪɢɪɴᴀʟ ꜰɪʟᴇɴᴀᴍᴇ. """
+    
+    ABOUT_TXT = f"""<b><blockquote expandable>❍ <u>ᴍʏ ɴᴀᴍᴇ</u> : <b><i>ᴀᴜᴛᴏ ʀᴇɴᴀᴍᴇ</i></b>
+❍ ᴅᴇᴠᴇʟᴏᴩᴇʀ : <a href="https://t.me/cantarellabots">ᴄʟɪᴄᴋ ʜᴇʀᴇ</a>
+❍ ʟᴀɴɢᴜᴀɢᴇ : <a href="https://www.python.org/">ᴄʟɪᴄᴋ ʜᴇʀᴇ</a>
+❍ ᴅᴀᴛᴀʙᴀꜱᴇ : <a href="https://www.mongodb.com/">ᴄʟɪᴄᴋ ʜᴇʀᴇ</a>
+❍ ʜᴏꜱᴛᴇᴅ ᴏɴ : <a href="https://t.me/cantarellabots">ᴄʟɪᴄᴋ ʜᴇʀᴇ</a>
+❍ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ : <a href="https://t.me/cantarellabots">ᴄʟɪᴄᴋ ʜᴇʀᴇ</a>
+
+➻ ᴄʟɪᴄᴋ ᴏɴ ᴛʜᴇ ʙᴜᴛᴛᴏɴs ɢɪᴠᴇɴ ʙᴇʟᴏᴡ ғᴏʀ ɢᴇᴛᴛɪɴɢ ʙᴀsɪᴄ ʜᴇʟᴩ ᴀɴᴅ ɪɴғᴏ ᴀʙᴏᴜᴛ ᴍᴇ.</blockquote></b>"""
+
+    
+    THUMBNAIL_TXT = """<b><u>» ᴛᴏ ꜱᴇᴛ ᴄᴜꜱᴛᴏᴍ ᴛʜᴜᴍʙɴᴀɪʟ</u></b>
+    
+➲ /start: ꜱᴇɴᴅ ᴀɴʏ ᴘʜᴏᴛᴏ ᴛᴏ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ ꜱᴇᴛ ɪᴛ ᴀꜱ ᴀ ᴛʜᴜᴍʙɴᴀɪʟ..
+➲ /del_thumb: ᴜꜱᴇ ᴛʜɪꜱ ᴄᴏᴍᴍᴀɴᴅ ᴛᴏ ᴅᴇʟᴇᴛᴇ ʏᴏᴜʀ ᴏʟᴅ ᴛʜᴜᴍʙɴᴀɪʟ.
+➲ /view_thumb: ᴜꜱᴇ ᴛʜɪꜱ ᴄᴏᴍᴍᴀɴᴅ ᴛᴏ ᴠɪᴇᴡ ʏᴏᴜʀ ᴄᴜʀʀᴇɴᴛ ᴛʜᴜᴍʙɴᴀɪʟ.
+
+ɴᴏᴛᴇ: ɪꜰ ɴᴏ ᴛʜᴜᴍʙɴᴀɪʟ ꜱᴀᴠᴇᴅ ɪɴ ʙᴏᴛ ᴛʜᴇɴ, ɪᴛ ᴡɪʟʟ ᴜꜱᴇ ᴛʜᴜᴍʙɴᴀɪʟ ᴏꜰ ᴛʜᴇ ᴏʀɪɢɪɴɪᴀʟ ꜰɪʟᴇ ᴛᴏ ꜱᴇᴛ ɪɴ ʀᴇɴᴀᴍᴇᴅ ꜰɪʟᴇ"""
+
+    CAPTION_TXT = """<b><u>» ᴛᴏ ꜱᴇᴛ ᴄᴜꜱᴛᴏᴍ ᴄᴀᴘᴛɪᴏɴ ᴀɴᴅ ᴍᴇᴅɪᴀ ᴛʏᴘᴇ</u></b>
+    
+<b>ᴠᴀʀɪᴀʙʟᴇꜱ :</b>         
+ꜱɪᴢᴇ: {ꜰɪʟᴇꜱɪᴢᴇ}
+ᴅᴜʀᴀᴛɪᴏɴ: {duration}
+ꜰɪʟᴇɴᴀᴍᴇ: {ꜰɪʟᴇɴᴀᴍᴇ}
+
+➲ /set_caption: ᴛᴏ ꜱᴇᴛ ᴀ ᴄᴜꜱᴛᴏᴍ ᴄᴀᴘᴛɪᴏɴ.
+➲ /see_caption: ᴛᴏ ᴠɪᴇᴡ ʏᴏᴜʀ ᴄᴜꜱᴛᴏᴍ ᴄᴀᴘᴛɪᴏɴ.
+➲ /del_caption: ᴛᴏ ᴅᴇʟᴇᴛᴇ ʏᴏᴜʀ ᴄᴜꜱᴛᴏᴍ ᴄᴀᴘᴛɪᴏɴ.
+
+» ꜰᴏʀ ᴇx:- /set_caption ꜰɪʟᴇ ɴᴀᴍᴇ: {ꜰɪʟᴇɴᴀᴍᴇ}"""
+
+    PROGRESS_BAR = """\n
+<b>📁 Size</b> : {1} | {2}
+<b>⏳️ Done</b> : {0}%
+<b>🚀 Speed</b> : {3}/s
+<b>⏰️ ETA</b> : {4} """
+    
+    
+    DONATE_TXT = """<blockquote> ᴛʜᴀɴᴋs ғᴏʀ sʜᴏᴡɪɴɢ ɪɴᴛᴇʀᴇsᴛ ɪɴ ᴅᴏɴᴀᴛɪᴏɴ</blockquote>
+
+<b><i>💞  ɪꜰ ʏᴏᴜ ʟɪᴋᴇ ᴏᴜʀ ʙᴏᴛ ꜰᴇᴇʟ ꜰʀᴇᴇ ᴛᴏ ᴅᴏɴᴀᴛᴇ ᴀɴʏ ᴀᴍᴏᴜɴᴛ ₹𝟷𝟶, ₹𝟸𝟶, ₹𝟻𝟶, ₹𝟷𝟶𝟶, ᴇᴛᴄ.</i></b>
+
+ᴅᴏɴᴀᴛɪᴏɴs ᴀʀᴇ ʀᴇᴀʟʟʏ ᴀᴘᴘʀᴇᴄɪᴀᴛᴇᴅ ɪᴛ ʜᴇʟᴘs ɪɴ ʙᴏᴛ ᴅᴇᴠᴇʟᴏᴘᴍᴇɴᴛ
+
+ <u>ʏᴏᴜ ᴄᴀɴ ᴀʟsᴏ ᴅᴏɴᴀᴛᴇ ᴛʜʀᴏᴜɢʜ ᴜᴘɪ</u>
+
+ ᴜᴘɪ ɪᴅ : 404.....
+
+ɪғ ʏᴏᴜ ᴡɪsʜ ʏᴏᴜ ᴄᴀɴ sᴇɴᴅ ᴜs ss
+ᴏɴ - 404...."""
+
+    
+    HELP_TXT = """<b>ʜᴇʀᴇ ɪꜱ ʜᴇʟᴘ ᴍᴇɴᴜ ɪᴍᴘᴏʀᴛᴀɴᴛ ᴄᴏᴍᴍᴀɴᴅꜱ:
+
+ᴀᴡᴇsᴏᴍᴇ ғᴇᴀᴛᴜʀᴇs🫧
+
+ʀᴇɴᴀᴍᴇ ʙᴏᴛ ɪꜱ ᴀ ʜᴀɴᴅʏ ᴛᴏᴏʟ ᴛʜᴀᴛ ʜᴇʟᴘꜱ ʏᴏᴜ ʀᴇɴᴀᴍᴇ ᴀɴᴅ ᴍᴀɴᴀɢᴇ ʏᴏᴜʀ ꜰɪʟᴇꜱ ᴇꜰꜰᴏʀᴛʟᴇꜱꜱʟʏ.
+
+➲ /autorename: ᴀᴜᴛᴏ ʀᴇɴᴀᴍᴇ ʏᴏᴜʀ ꜰɪʟᴇꜱ.
+➲ /metadata: ᴄᴏᴍᴍᴀɴᴅꜱ ᴛᴏ ᴛᴜʀɴ ᴏɴ ᴏғғ ᴍᴇᴛᴀᴅᴀᴛᴀ.
+➲ /help: ɢᴇᴛ ǫᴜɪᴄᴋ ᴀꜱꜱɪꜱᴛᴀɴᴄᴇ.</b>"""
+#================================================================================
 
 
-class Config:
-    # ── Telegram ──────────────────────────────────────────────────────────────
-    API_ID       = int(os.environ.get("API_ID", "20140875"))
-    API_HASH     = os.environ.get("API_HASH", "a06fa97d5a853ec2da79015b11335a17")
-    BOT_TOKEN    = os.environ.get("BOT_TOKEN", "")
-    ADMIN        = list(map(int, os.environ.get("ADMIN", "6672752177 1828405916 6036204575 1456749837").split()))
-
-    # ── Storage ───────────────────────────────────────────────────────────────
-    DB_URL       = os.environ.get("DB_URL", "")
-    DB_NAME      = os.environ.get("DB_NAME", "RenameBot")
-    LOG_CHANNEL  = int(os.environ.get("LOG_CHANNEL", "-1002585613766"))
-    BIN_CHANNEL  = int(os.environ.get("BIN_CHANNEL", "-1002585613766"))
-
-    # ── Media ─────────────────────────────────────────────────────────────────
-    START_PIC      = os.environ.get("START_PIC", "https://ibb.co/FbxMWCXL")
-    SETTINGS_IMAGE = os.environ.get("SETTINGS_IMAGE", "https://ibb.co/cXNV9nms")
-    FORCE_SUB      = os.environ.get("FORCE_SUB", "")
-    LINK_EXPIRY    = int(os.environ.get("LINK_EXPIRY", "0"))  # 0 = no expiry
-
-    # ── Features ──────────────────────────────────────────────────────────────
-    UPSCALE_DAILY_FREE = 3
-    BOT_UPTIME         = __import__('time').time()   # set at import time
-
-    # ── Large-file userbot (optional) ─────────────────────────────────────────
-    STRING_SESSION = os.environ.get("STRING_SESSION", "")
-    BOT_MAX_SIZE   = 2000 * 1024 * 1024   # 2 GB — standard bot limit
-    USER_MAX_SIZE  = 4000 * 1024 * 1024   # 4 GB — userbot / TG Premium limit
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Txt  —  Rimuru Tempest themed UI strings
-# ──────────────────────────────────────────────────────────────────────────────
-
-class Txt:
-
-    # ── /start ────────────────────────────────────────────────────────────────
-    START_TXT = (
-        "╭━━━〔 💠 RIMURU SYSTEM 💠 〕━━━╮\n"
-        "┃  👤  Traveler: <b>{}</b>\n"
-        "┃  ⚡  Status: <b>Active</b>\n"
-        "┃  🌌  Core: <b>Tempest Online</b>\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "<i>Greetings. I am the Rimuru System — your intelligent\n"
-        "file management assistant powered by Great Sage.\n\n"
-        "Send any file to begin your evolution.</i>\n\n"
-        "✨ <b>Tempest File Engine</b>  ·  Ready"
-    )
-
-    # ── About ─────────────────────────────────────────────────────────────────
-    ABOUT_TXT = (
-        "╭━━━〔 🔮 GREAT SAGE 〕━━━╮\n"
-        "┃  🧬  Runtime   ·  Python 3.12\n"
-        "┃  ⚡  Framework ·  Pyrogram\n"
-        "┃  🌌  Database  ·  MongoDB\n"
-        "┃  💠  Architect ·  @naruto0927\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "<i>This system channels the wisdom of Great Sage\n"
-        "and the power of Rimuru Tempest.</i>"
-    )
-
-    # ── Help ──────────────────────────────────────────────────────────────────
-    HELP_TXT = (
-        "╭━━━〔 📖 SKILL LIBRARY 〕━━━╮\n"
-        "┃  Select a skill module below\n"
-        "┃  to view its usage and power.\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "<i>Great Sage is standing by to assist.</i>"
-    )
-
-    # ── Thumbnail ─────────────────────────────────────────────────────────────
-    THUMBNAIL_TXT = (
-        "╭━━━〔 🖼️ VISUAL CORE 〕━━━╮\n"
-        "┃  🖼️  Thumbnail  ·  Configurable\n"
-        "┃  ⚡  Applied to all renamed files\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "➤  Send any <b>photo</b> to set a new thumbnail\n"
-        "➤  /view_thumb  ·  preview current\n"
-        "➤  /del_thumb   ·  remove current\n\n"
-        "<i>If none is set, original file art is used.</i>"
-    )
-
-    # ── Caption ───────────────────────────────────────────────────────────────
-    CAPTION_TXT = (
-        "╭━━━〔 📝 CAPTION ENGINE 〕━━━╮\n"
-        "┃  Attach custom text to every\n"
-        "┃  renamed file automatically.\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "<b>⚡ Variables</b>\n"
-        "┃  <code>{filename}</code>  ·  renamed filename\n"
-        "┃  <code>{filesize}</code>  ·  file size\n"
-        "┃  <code>{duration}</code>  ·  media duration\n\n"
-        "<b>🌌 Example</b>\n"
-        "<blockquote><code>📂 {filename}\n"
-        "📦 {filesize}  ·  ⏱ {duration}</code></blockquote>"
-    )
-
-    # ── Prefix ────────────────────────────────────────────────────────────────
-    PREFIX = (
-        "╭━━━〔 🏷️ PREFIX SKILL 〕━━━╮\n"
-        "┃  Text prepended to filename stem\n"
-        "┃  Works in both Manual & Auto mode\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "➤  /set_prefix  @Channel\n"
-        "➤  /see_prefix\n"
-        "➤  /del_prefix"
-    )
-
-    # ── Suffix ────────────────────────────────────────────────────────────────
-    SUFFIX = (
-        "╭━━━〔 🏷️ SUFFIX SKILL 〕━━━╮\n"
-        "┃  Text appended before extension\n"
-        "┃  Works in both Manual & Auto mode\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "➤  /set_suffix  [720p]\n"
-        "➤  /see_suffix\n"
-        "➤  /del_suffix"
-    )
-
-    # ── Metadata ──────────────────────────────────────────────────────────────
-    SEND_METADATA = (
-        "╭━━━〔 🧬 METADATA ENGINE 〕━━━╮\n"
-        "┃  Embed custom tags via FFmpeg\n"
-        "┃  stream-copy on every rename.\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "<b>⚡ Fields:</b>  title · artist · author\n"
-        "comment · audio · video · subtitle\n\n"
-        "➤  /metadata  ·  open configuration panel\n\n"
-        "<i>Contact @naruto0927 for help.</i>"
-    )
-
-    # ── Progress bar ──────────────────────────────────────────────────────────
-    PROGRESS_BAR = (
-        "\n"
-        "<b>📦  Size   </b>  {1} / {2}\n"
-        "<b>⚡  Done   </b>  {0}%\n"
-        "<b>🌌  Speed  </b>  {3}/s\n"
-        "<b>⏱  ETA    </b>  {4}\n"
-    )
-
-    # ── Donate ────────────────────────────────────────────────────────────────
-    DONATE_TXT = (
-        "╭━━━〔 💜 SUPPORT TEMPEST 〕━━━╮\n"
-        "┃  Keep the Rimuru System running\n"
-        "┃  and evolving with your support.\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "💠  UPI  ·  <code>Narutoprit@fam</code>\n\n"
-        "<i>Every contribution fuels the magicules.\n"
-        "Thank you, traveler ♡</i>"
-    )
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --

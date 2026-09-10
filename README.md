@@ -1,213 +1,124 @@
-<p align="center">
-  <img src="https://graph.org/file/2c62c5c158d42b0dc8deb.jpg" width="120"/>
-  <h1 align="center">Rimuru Rename Bot</h1>
-  <p align="center">Intelligent Telegram file renaming assistant powered by Great Sage</p>
-</p>
+<div align="center">
+  <img src="https://prod.assets.earlygamecdn.com/images/Chisa.jpg?transform=Banner+Webp" alt="Bot Banner" width="1920"/>
+  <h1>Auto Rename Bot</h1>
+  <p>
+    <b>A powerful and dynamic Telegram bot designed to automatically rename files up to 2GB, with a fully interactive, button-based UI that can be configured dynamically by the owner.</b>
+  </p>
+  
+  <p>
+    <img src="https://img.shields.io/badge/Python-3.9%2B-blue?style=for-the-badge&logo=python" alt="Python Version">
+    <img src="https://img.shields.io/badge/Pyrogram-2.0-orange?style=for-the-badge&logo=telegram" alt="Pyrogram Version">
+    <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License">
+  </p>
+</div>
 
 ---
 
-## Features
+## 🚀 Core Features
 
-| Feature | Description |
-|---|---|
-| Manual Rename | Send a file → type a new name → get renamed file |
-| Auto Rename | Template-based automatic naming using episode/season/quality/audio extraction |
-| Queue System | 4 concurrent jobs — extras wait in a numbered queue with live cancel |
-| Metadata Injection | FFmpeg stream-copy embeds custom title, artist, author, track labels |
-| Custom Thumbnail | Per-user cover art applied to every renamed file |
-| Caption Template | `{filename}` `{filesize}` `{duration}` variables |
-| Prefix / Suffix | Prepend / append text in both manual and auto mode |
-| Dump Channel | Auto-forward renamed files to any channel |
-| Log Channel | Every rename logged with old → new caption |
-| Leaderboard | Today / Weekly / Monthly / All-Time rankings |
-| Rename History | Last 20 files per user |
-| MediaInfo | Full stream analysis |
-| Screenshot Grid | Evenly-spaced frame capture |
-| Sample Clip | Short preview clip extraction |
-| Steal Thumbnail | Extract embedded cover art |
-| Premium System | Per-user plans with daily auto-rename limit (30 free / unlimited premium) |
-| Large File (>2 GB) | Optional userbot support up to 4 GB for premium users |
+-   **✍️ Advanced Auto-Rename:** Automatically rename files based on a custom format, with support for season, episode, quality, and audio extraction.
+-   **🖼️ Customization:** Set your own custom thumbnails and captions to give your files a personal touch.
+-   **🎞️ Metadata Control:** View and manage metadata for your video files, including title, author, and more.
+-   **🗂️ Sequence Mode:** Send multiple files and have them renamed and sent back in a perfect, ordered sequence.
+-   **🔐 Force Subscribe:** Ensure users join designated channels before they can use the bot.
+-   **⚙️ Dynamic Configuration:** The bot owner can manage all important settings directly from the bot's UI, without needing to restart.
+-   **🏆 User Leaderboard:** A built-in leaderboard tracks user activity and showcases the top file renamers.
+-   **🔒 Secure:** All sensitive information is loaded from environment variables, not hardcoded.
 
 ---
 
-## Environment Variables
+<details>
+  <summary><h2>🤖 Bot Commands (Click to Expand)</h2></summary>
+  
+-   `/start` - sᴛᴀʀᴛ ᴛʜᴇ ʙᴏᴛ
+-   `/autorename` - ᴛᴏ sᴇᴛ ᴀ ᴀᴜᴛᴏ ʀᴇɴᴀᴍᴇ ғᴏʀᴍᴀᴛ
+-   `/showformat` - Tᴏ sᴇᴇ ʏᴏᴜʀ ғᴏʀᴍᴀᴛ
+-   `/tutorial` - sᴇᴇ ᴜsᴀɢᴇ ɢᴜɪᴅᴇ
+-   `/leaderboard` - Tᴏ ᴠɪᴇᴡ ʟᴇᴀᴅᴇʀʙᴏᴀʀᴅ
+-   `/viewthumb` - ᴠɪᴇᴡ ᴛʜᴜᴍʙɴᴀɪʟ
+-   `/delthumb` - ᴅᴇʟᴇᴛᴇ ᴛʜᴜᴍʙɴᴀɪʟ
+-   `/set_caption` - sᴇᴛ ʏᴏᴜʀ ᴏᴡɴ ᴄᴀᴘᴛɪᴏɴ
+-   `/see_caption` - ᴠɪᴇᴡ ʏᴏᴜʀ ᴄᴀᴘᴛɪᴏɴ
+-   `/del_caption` - ᴅᴇʟᴇᴛᴇ ʏᴏᴜʀ ᴄᴀᴘᴛɪᴏɴ
+-   `/setmedia` - sᴇᴛ ᴏᴜᴛᴘᴜᴛ ғɪʟᴇ ᴛʏᴘᴇ
+-   `/start_sequence` - sᴛᴀʀᴛ ғɪʟᴇ sᴇǫᴜᴇɴᴄɪɴɢ
+-   `/end_sequence` - ᴇɴᴅ ғɪʟᴇ sᴇǫᴜᴇɴᴄɪɴɢ
+-   `/metadata` - ᴠɪᴇᴡ ʏᴏᴜʀ ᴍᴇᴛᴀᴅᴀᴛᴀ
+-   `/verify` - Tᴏ ᴠᴇʀɪғʏ
+-   `/add_premium` - Tᴏ ᴀᴅᴅ ᴘʀᴇᴍɪᴜᴍ ᴜsᴇʀs (ᴀᴅᴍɪɴ)
+-   `/remove_premium` - Tᴏ Rᴇᴍᴏᴠᴇ ᴘʀᴇᴍɪᴜᴍ ᴜsᴇʀs (ᴀᴅᴍɪɴ)
+-   `/premium_users` - Tᴏ ᴠɪᴇᴡ ᴀʟʟ ᴘʀᴇᴍɪᴜᴍ ᴜsᴇʀs (ᴀᴅᴍɪɴ)
+-   `/premium_info` - Tᴏ ᴠɪᴇᴡ ᴘᴇʀsᴏɴᴀʟʟʏ ᴏɴᴇ ᴘʀᴇᴍɪᴜᴍ ᴜsᴇʀ (ᴀᴅᴍɪɴ)
+-   `/verify_settings` - Tᴏ ᴄʜᴀɴɢᴇ ᴠᴇʀɪғʏ sᴇᴛᴛɪɴɢs (ᴀᴅᴍɪɴ)
+-   `/fsub_mode` - Tᴏ sᴇᴇ ᴛʜᴇ ғᴏʀᴄᴇ sᴜʙ ᴍᴏᴅᴇ (ᴀᴅᴍɪɴ)
+-   `/addchnl` - ᴀᴅᴅ ᴀ ᴄʜᴀɴɴᴇʟ ғᴏʀ ғᴏʀᴄᴇ sᴜʙsᴄʀɪᴘᴛɪᴏɴ (ᴀᴅᴍɪɴ)
+-   `/delchnl` - ʀᴇᴍᴏᴠᴇ ᴀ ғᴏʀᴄᴇ sᴜʙsᴄʀɪʙᴇ ᴄʜᴀɴɴᴇʟ (ᴀᴅᴍɪɴ)
+-   `/listchnl` - ᴠɪᴇᴡ ᴀʟʟ ᴀᴅᴅᴇᴅ ғᴏʀᴄᴇ sᴜʙsᴄʀɪʙᴇ ᴄʜᴀɴɴᴇʟs (ᴀᴅᴍɪɴ)
+-   `/add_admin` - ᴀᴅᴅ ᴀ ɴᴇᴡ ᴀᴅᴍɪɴ (ᴀᴅᴍɪɴ)
+-   `/deladmin` - ʀᴇᴍᴏᴠᴇ ᴀɴ ᴀᴅᴍɪɴ (ᴀᴅᴍɪɴ)
+-   `/admins` - ʟɪsᴛ ᴀʟʟ ᴄᴜʀʀᴇɴᴛ ᴀᴅᴍɪɴs (ᴀᴅᴍɪɴ)
+-   `/restart` - ʀᴇsᴛᴀʀᴛ ᴛʜᴇ ʙᴏᴛ (ᴀᴅᴍɪɴ)
+-   `/broadcast` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴀ ᴍᴇssᴀɢᴇ (ᴀᴅᴍɪɴ)
+-   `/status` - Tᴏ ᴄʜᴇᴄᴋ ʙᴏᴛ sᴛᴀᴛᴜs (ᴀᴅᴍɪɴ)
+-   `/ban` - ʙᴀɴ ᴀ ᴜsᴇʀ (ᴀᴅᴍɪɴ)
+-   `/unban` - ᴜɴʙᴀɴ ᴀ ᴜsᴇʀ (ᴀᴅᴍɪɴ)
+-   `/banned` - sʜᴏᴡ ʙᴀɴɴᴇᴅ ᴜsᴇʀs (ᴀᴅᴍɪɴ)
 
-### Required
-
-| Variable | Description |
-|---|---|
-| `API_ID` | Telegram API ID — [my.telegram.org](https://my.telegram.org) |
-| `API_HASH` | Telegram API Hash — same source |
-| `BOT_TOKEN` | Bot token from [@BotFather](https://t.me/BotFather) |
-| `ADMIN` | Your Telegram user ID. Multiple IDs space-separated |
-| `DB_URL` | MongoDB URI e.g. `mongodb+srv://user:pass@cluster.mongodb.net` |
-| `DB_NAME` | MongoDB database name e.g. `RenameBot` |
-| `LOG_CHANNEL` | Channel ID for rename logs (must start with `-100`) |
-| `BIN_CHANNEL` | Channel ID for file copies (must start with `-100`) |
-
-### Optional
-
-| Variable | Default | Description |
-|---|---|---|
-| `STRING_SESSION` | _(none)_ | Pyrogram string session — enables 2–4 GB file support for premium users |
-| `START_PIC` | _(none)_ | Image URL or file_id shown on /start |
-| `FORCE_SUB` | _(none)_ | Channel username (without @) — users must join before using the bot |
-
-#### Generating STRING_SESSION
-
-```python
-from pyrogram import Client
-import asyncio
-
-async def main():
-    async with Client("session", api_id=YOUR_API_ID, api_hash="YOUR_API_HASH") as app:
-        print(await app.export_session_string())
-
-asyncio.run(main())
-```
-
-> The account must be a **Telegram Premium** account to upload files larger than 2 GB.
-
----
-
-## Deploy on Koyeb (Free Plan)
-
-Koyeb runs Docker containers — no buildpacks needed.
-
-### Step 1 — Prepare
-
-1. Fork this repo to your GitHub account
-2. Get credentials:
-   - [my.telegram.org](https://my.telegram.org) → API ID + API Hash
-   - [@BotFather](https://t.me/BotFather) → `/newbot` → Bot Token
-   - [@userinfobot](https://t.me/userinfobot) → Your user ID
-   - [MongoDB Atlas](https://www.mongodb.com/atlas) → free cluster → connection string
-   - Two private Telegram channels with bot as admin → channel IDs (start with `-100`)
-
-### Step 2 — Create Koyeb Service
-
-1. Go to [koyeb.com](https://www.koyeb.com) → Sign up → **Create Service**
-2. Select **GitHub** → connect your account → choose your forked repo
-3. Koyeb auto-detects the `Dockerfile` — no configuration needed
-4. Under **Environment Variables** add:
-
-| Name | Value |
-|---|---|
-| `API_ID` | your api_id |
-| `API_HASH` | your api_hash |
-| `BOT_TOKEN` | your bot token |
-| `ADMIN` | your user ID |
-| `DB_URL` | your mongodb+srv:// string |
-| `DB_NAME` | `RenameBot` |
-| `LOG_CHANNEL` | `-100xxxxxxxxxx` |
-| `BIN_CHANNEL` | `-100xxxxxxxxxx` |
-
-5. Under **Ports** — set `8000` as the exposed port (health check)
-6. Under **Health Check** — set path `/` method `GET`
-7. Click **Deploy**
-
-### Step 3 — Verify
-
-Watch the build logs. When you see `Bot started`, send `/start` to your bot.
-
-> **Koyeb free plan limits:** 1 service, 512 MB RAM, 0.1 vCPU, 2 GB bandwidth/month.
-> For heavy usage upgrade to a paid plan or use Railway/Heroku.
+</details>
 
 ---
 
-## BotFather Commands
+## 🛠️ How to Deploy
 
-Open [@BotFather](https://t.me/BotFather) → `/setcommands` → select your bot → paste:
+You can easily deploy this bot yourself by following the steps below.
 
-```
-start - Start the bot
-help - Command guide and feature overview
-mode - Switch between Manual and Auto Rename
-autorename - Set or view the Auto Rename template
-setsource - Choose where to extract metadata from
-setmedia - Set preferred output type for auto rename
-autoqueue - View and manage your rename queue
-set_caption - Set a custom caption template
-see_caption - View current caption template
-del_caption - Remove caption template
-set_prefix - Set a filename prefix
-see_prefix - View current prefix
-del_prefix - Remove prefix
-set_suffix - Set a filename suffix
-see_suffix - View current suffix
-del_suffix - Remove suffix
-metadata - Configure metadata injection
-view_thumb - Preview your saved thumbnail
-del_thumb - Remove your saved thumbnail
-leaderboard - Rename leaderboard
-history - Your last 20 renamed files
-premium - View your plan and feature access
-dump - Configure dump channel
-mi - Get MediaInfo for a file
-ping - Check bot latency
-donate - Support the developer
-```
+### **1. Prerequisites**
 
----
+-   **Telegram Bot Token:** Get one from [@BotFather](https://t.me/BotFather).
+-   **Telegram API ID & Hash:** Get them from [my.telegram.org](https://my.telegram.org).
+-   **MongoDB Database URL:** Get a free one from [MongoDB Atlas](https://www.mongodb.com/cloud/atlas).
 
-## Auto Rename — Quick Start
+### **2. Deployment Steps**
 
-```
-1. /mode          → tap Auto Rename
-2. /autorename My Show S{season}E{episode} [{quality}]
-3. /setsource     → pick: File Name / Caption / Both
-4. /setmedia      → pick output type (optional)
-5. Send files — renamed automatically
-```
+1.  **Clone the Repository:**
+    ```bash
+    git clone https://github.com/abhinai2244/Auto-Rename.git
+    cd Auto-Rename
+    ```
 
-| Placeholder | Extracts from | Example |
-|---|---|---|
-| `{season}` | `S2`, `Season 2`, `S02E07` | `2` |
-| `{episode}` | `E07`, `EP07`, `S02E07` | `07` |
-| `{quality}` | `1080p`, `720p`, `4K`, `WEBRip` | `1080p` |
-| `{audio}` | `Hindi`, `English`, `Dual`, `AAC` | `Hindi` |
+2.  **Install Dependencies:**
+    ```bash
+    pip install -r requirements.txt
+    ```
+
+3.  **Set Up Environment Variables:**
+    Create a `.env` file or set the following environment variables in your deployment environment:
+
+| Variable      | Description                                | Required |
+|---------------|--------------------------------------------|----------|
+| `API_ID`      | Your Telegram App ID.                      | **Yes**  |
+| `API_HASH`    | Your Telegram App Hash.                    | **Yes**  |
+| `BOT_TOKEN`   | Your Telegram bot token from @BotFather.   | **Yes**  |
+| `DB_URL`      | Your MongoDB connection URL.               | **Yes**  |
+| `OWNER_ID`    | Your numerical Telegram User ID.           | **Yes**  |
+| `LOG_CHANNEL` | The ID of the channel for bot logs.        | **Yes**  |
+
+
+4.  **Run the Bot:**
+    ```bash
+    python3 bot.py
+    ```
 
 ---
 
-## Project Structure
+## 🙏 Credits & Acknowledgements
 
-```
-├── bot.py                  # Entry point
-├── config.py               # Env vars and UI strings
-├── Dockerfile              # Docker build (used by Koyeb)
-├── requirements.txt        # Python dependencies
-├── route.py                # Health-check endpoint (GET /)
-├── messages.py             # Log message templates
-├── helper/
-│   ├── database.py         # MongoDB read/write
-│   ├── ffmpeg.py           # FFmpeg wrappers
-│   ├── ui.py               # Rimuru UI theme engine
-│   ├── userbot.py          # Userbot client for >2 GB files
-│   └── utils.py            # humanbytes, convert, etc.
-└── plugins/
-    ├── auto_rename.py      # Auto rename system + queue
-    ├── file_rename.py      # Manual rename pipeline
-    ├── caption.py          # Caption commands
-    ├── prefix_suffix.py    # Prefix/suffix commands
-    ├── thumbnail.py        # Thumbnail commands
-    ├── metadata.py         # Metadata injection
-    ├── leaderboard.py      # Leaderboard and history
-    ├── premium.py          # Premium system
-    ├── help_menu.py        # Tiered help menu
-    ├── start_&_cb.py       # /start and callbacks
-    ├── user_settings.py    # Dump channel settings
-    ├── mediainfo.py        # MediaInfo report
-    ├── media_settings.py   # Screenshot/sample settings
-    ├── image_tools.py      # Screenshot, sample, upscale, steal thumb
-    ├── admin_panel.py      # Admin commands
-    ├── task_status.py      # Active job monitor
-    └── force_subs.py       # Force subscribe gate
-```
+This project was made possible by the inspiration and foundational work of others in the community.
 
----
+-   **Base Repository:** A special thanks to **[Jishu Developer](https://github.com/JishuDeveloper)** for their original work.
+-   **Inspiration & Support:** **[CantarellaBots](https://t.me/cantarellabots)**
 
-## Credits
-
-Developed by [@naruto0927](https://t.me/naruto0927)
-
-> Do not resell or redistribute without permission.
+### **Contributors**
+-   **[ABHINAI](https://t.me/about_zani)**
+-   **[ABHINAV](https://t.me/adityaabhinav)**
+-   **[MASTER](https://t.me/V_Sbotmaker)**

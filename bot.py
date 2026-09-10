@@ -1,143 +1,116 @@
-"""
-bot.py — Entry point.
-Koyeb-friendly: starts a minimal aiohttp health-check server alongside the bot.
-"""
-
+import os
+import shutil
 import asyncio
 import logging
-import os
-from datetime import datetime
-
-import pyrogram.utils
-from aiohttp import web
+import time
+import pyromod.listen
+from datetime import datetime, timedelta
 from pytz import timezone
 from pyrogram import Client, __version__
 from pyrogram.raw.all import layer
-
 from config import Config
-from helper.database import jishubotz
-from messages import log, Msg
+from aiohttp import web
 from route import web_server
-
-# ── Logging ───────────────────────────────────────────────────────────────────
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-for _noisy in ("pyrogram", "aiohttp", "motor"):
-    logging.getLogger(_noisy).setLevel(logging.WARNING)
-
-# ── Expand Pyrogram's ID range (required for large channels) ──────────────────
-pyrogram.utils.MIN_CHAT_ID    = -999_999_999_999
-pyrogram.utils.MIN_CHANNEL_ID = -1_009_999_999_999
-
-
+import pyrogram.utils
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+pyrogram.utils.MIN_CHANNEL_ID = -1002964099736
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+PORT = Config.PORT
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
 class Bot(Client):
-
     def __init__(self):
         super().__init__(
-            name="renamer",
+            name="rexbots",
             api_id=Config.API_ID,
             api_hash=Config.API_HASH,
             bot_token=Config.BOT_TOKEN,
-            # Koyeb free tier: 512 MB RAM, 1 vCPU.
-            # workers=200 spawns 200 OS threads → OOM crash when 2+ files arrive.
-            # 4 workers handle I/O-bound Pyrogram dispatch; actual rename work
-            # runs in asyncio tasks (no threads), so this is plenty.
-            workers=4,
+            workers=200,
             plugins={"root": "plugins"},
-            sleep_threshold=30,
-            # Keep transmissions low — each one holds a TCP connection open.
-            max_concurrent_transmissions=4,
+            sleep_threshold=15,
         )
+        self.start_time = time.time()
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def _verify_ffmpeg(self):
+        """[FFMPEG] Startup runtime check. Metadata/remux features depend
+        on the real ffmpeg/ffprobe executables being present in PATH -
+        `ffmpeg-python` in requirements.txt is only a Python wrapper and
+        does not provide them. On Heroku this is only true if the app was
+        actually built from the Dockerfile (see app.json/heroku.yml) -
+        the classic python buildpack does NOT install ffmpeg."""
+        ffmpeg_path = shutil.which("ffmpeg")
+        ffprobe_path = shutil.which("ffprobe")
+        if not ffmpeg_path or not ffprobe_path:
+            logging.error(
+                "[FFMPEG] ERROR: ffmpeg executable not found - metadata embedding and "
+                "mp4->mkv remuxing will fail for every file. If this is Heroku, confirm "
+                "the app was deployed with the container stack (Dockerfile), not the "
+                "classic python buildpack."
+            )
+            return
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ffmpeg_path, "-version",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out, _ = await proc.communicate()
+            version_line = out.decode(errors="ignore").splitlines()[0] if out else "unknown"
+            logging.info(f"[FFMPEG] OK: {ffmpeg_path} ({version_line})")
+        except Exception as e:
+            logging.error(f"[FFMPEG] ERROR: found {ffmpeg_path} but it failed to run: {e}")
 
     async def start(self):
         await super().start()
-        me            = await self.get_me()
-        self.mention  = me.mention
+        await self._verify_ffmpeg()
+        me = await self.get_me()
+        self.mention = me.mention
         self.username = me.username
-        self.uptime   = Config.BOT_UPTIME
-
-        # ── MongoDB indexes (idempotent — safe to run every boot) ───────────
-        await jishubotz.ensure_indexes()
-
-        # ── Load persisted concurrency into the central rename queue ─────────
-        from helper.queue_manager import rq as _rq_init
-        await _rq_init.load_from_db()
-        # Sync Pyrogram's own transmission gate to match (informational only —
-        # rq is the real gate)
-        try:
-            self.max_concurrent_transmissions = _rq_init.concurrency
-        except Exception:
-            pass
-        # Also call the shim for any legacy code that reads load_limits_from_db
-        from plugins.file_rename import load_limits_from_db
-        await load_limits_from_db()
-
-        # ── Health-check web server (Koyeb / Render keep-alive) ───────────────
-        port = int(os.environ.get("PORT", 8000))
-        runner = web.AppRunner(await web_server())
-        await runner.setup()
-        await web.TCPSite(runner, "0.0.0.0", port).start()
-        log.info(f"Health-check server running on port {port}")
-
-        # ── Auto-rename queue scheduler ───────────────────────────────────────
-        from plugins.auto_rename import start_scheduler
-        start_scheduler(self)
-
-        # ── Register Telegram command menu ────────────────────────────────────
-        # Derived from USER_CMDS / ADMIN_CMDS in help_menu.py + COMMAND_MAP.
-        # Skips the API call if nothing changed since last boot.
-        from helper.bot_commands import update_bot_commands
-        await update_bot_commands(self)
-
-        # ── Userbot for >2 GB files (optional) ───────────────────────────────
-        from helper.userbot import get_userbot, userbot_available
-        if userbot_available():
-            ub = await get_userbot()
-            if ub:
-                log.info("Userbot ready — large-file (>2 GB) support enabled.")
-            else:
-                log.warning("STRING_SESSION set but userbot failed to start.")
-        else:
-            log.info("STRING_SESSION not set — large-file support disabled.")
-
-        log.info(Msg.BOT_STARTED, name=me.first_name)
-
-        # ── Notify admins ─────────────────────────────────────────────────────
-        for admin_id in Config.ADMIN:
+        self.uptime = Config.BOT_UPTIME
+        if Config.WEBHOOK:
+            app = web.AppRunner(await web_server())
+            await app.setup()
+            await web.TCPSite(app, "0.0.0.0", PORT).start()
+        print(f"{me.first_name} Is Started.....✨️")
+        uptime_seconds = int(time.time() - self.start_time)
+        uptime_string = str(timedelta(seconds=uptime_seconds))
+        for chat_id in [Config.LOG_CHANNEL, Config.SUPPORT_CHAT]:
             try:
-                await self.send_message(
-                    admin_id,
-                    f"╭━━━〔 ✨ TEMPEST ONLINE 〕━━━╮\n"
-                    f"┃  ⚡  {me.mention} is online.\n"
-                    f"╰━━━━━━━━━━━━━━━━━━━━━━━━╯"
+                curr = datetime.now(timezone("Asia/Kolkata"))
+                date = curr.strftime('%d %B, %Y')
+                time_str = curr.strftime('%I:%M:%S %p')
+                await self.send_photo(
+                    chat_id=chat_id,
+                    photo=Config.START_PIC,
+                    caption=(
+                        "**I ʀᴇsᴛᴀʀᴛᴇᴅ ᴀɢᴀɪɴ !**\n\n"
+                        f"ɪ ᴅɪᴅɴ'ᴛ sʟᴇᴘᴛ sɪɴᴄᴇ​: `{uptime_string}`"
+                    ),
+                    reply_markup=InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("ᴜᴘᴅᴀᴛᴇs", url="https://t.me/cantarellabots")]]
+                    )
                 )
             except Exception as e:
-                log.warning(Msg.BOT_ADMIN_NOTIFY_ERR, admin_id=admin_id, error=e)
-
-        # ── Log to channel ────────────────────────────────────────────────────
-        if Config.LOG_CHANNEL:
-            try:
-                ist = datetime.now(timezone("Asia/Kolkata"))
-                await self.send_message(
-                    Config.LOG_CHANNEL,
-                    f"╭━━━〔 🌌 RIMURU SYSTEM BOOT 〕━━━╮\n"
-                    f"┃  🤖  {me.mention}\n"
-                    f"┃  📅  {ist.strftime('%d %B %Y')}\n"
-                    f"┃  ⏰  {ist.strftime('%I:%M:%S %p')} IST\n"
-                    f"┃  🔧  v{__version__} · Layer {layer}\n"
-                    f"╰━━━━━━━━━━━━━━━━━━━━━━━━╯"
-                )
-            except Exception as e:
-                log.warning(Msg.BOT_LOG_CHANNEL_ERR, error=e)
-
-    async def stop(self):
-        from helper.userbot import stop_userbot
-        await stop_userbot()
-        await super().stop()
-        log.info(Msg.BOT_STOPPED, mention=self.mention)
-
+                print(f"Failed to send message in chat {chat_id}: {e}")
 
 Bot().run()
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --

@@ -1,92 +1,181 @@
-"""
-helper/utils.py
-────────────────
-Shared utility functions.
-"""
-
-import os
+import logging
+import math, time
 from datetime import datetime
 from pytz import timezone
-from config import Config
+from config import *
+from pyrogram.errors import FloodWait
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+logger = logging.getLogger(__name__)
+
+# Per status-message throttle state, keyed by the status message's
+# unique chat_id/message_id pair. This replaces the old
+# `round(diff % 5.00) == 0` check, which only fired during a narrow
+# timing window and could skip updates for many seconds (or edit far
+# more often than intended depending on callback frequency).
+_last_edit_at: dict[tuple, float] = {}
 
 
-def humanbytes(size: int | float) -> str:
-    """Convert bytes to human-readable string."""
+async def progress_for_pyrogram(current, total, ud_type, message, start):
+    if not total:
+        return
+
+    now = time.time()
+    key = (getattr(message, "chat", None) and message.chat.id, message.id)
+    last = _last_edit_at.get(key, 0.0)
+
+    interval = getattr(Config, "PROGRESS_UPDATE_INTERVAL", 3)
+    is_done = current >= total
+    if not is_done and (now - last) < interval:
+        # Throttled: skip this update. Progress updates are cosmetic -
+        # never let them add Telegram API traffic on every chunk.
+        return
+    _last_edit_at[key] = now
+    if is_done:
+        # Job for this message is finished; stop tracking it so the
+        # dict doesn't grow unboundedly across many jobs/restarts.
+        _last_edit_at.pop(key, None)
+
+    diff = max(now - start, 0.001)
+    percentage = current * 100 / total
+    speed = current / diff
+    elapsed_time = round(diff) * 1000
+    time_to_completion = round((total - current) / speed) * 1000 if speed > 0 else 0
+    estimated_total_time = elapsed_time + time_to_completion
+
+    elapsed_time = TimeFormatter(milliseconds=elapsed_time)
+    estimated_total_time = TimeFormatter(milliseconds=estimated_total_time)
+
+    progress = "{0}{1}".format(
+        ''.join(["■" for i in range(math.floor(percentage / 5))]),
+        ''.join(["□" for i in range(20 - math.floor(percentage / 5))])
+    )
+    tmp = progress + Config.PROGRESS_BAR.format(
+        round(percentage, 2),
+        humanbytes(current),
+        humanbytes(total),
+        humanbytes(speed),
+        estimated_total_time if estimated_total_time != '' else "0 s"
+    )
+    try:
+        await message.edit(
+            text=f"{ud_type}\n\n{tmp}",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("• ᴄᴀɴᴄᴇʟ •", callback_data="close")]])
+        )
+    except FloodWait as e:
+        # A rate-limited status-bar edit must NEVER crash the actual
+        # download/upload it's reporting on. Back off this message's
+        # own throttle window and drop this one edit; the next
+        # progress tick will try again once the window reopens.
+        logger.info("progress_for_pyrogram: FloodWait %ss on status edit, skipping this update", e.value)
+        _last_edit_at[key] = now + float(e.value)
+    except Exception as e:
+        # Message may have been deleted/edited concurrently, or some
+        # other transient UI error - log it, but never let a cosmetic
+        # progress-bar failure propagate into the transfer itself.
+        logger.debug("progress_for_pyrogram: non-fatal edit failure: %s", e)
+
+def humanbytes(size):    
     if not size:
-        return "0 B"
-    for unit in (" B", " KB", " MB", " GB", " TB"):
-        if abs(size) < 1024:
-            return f"{size:.2f}{unit}"
-        size /= 1024
-    return f"{size:.2f} PB"
+        return ""
+    power = 2**10
+    n = 0
+    Dic_powerN = {0: ' ', 1: 'K', 2: 'M', 3: 'G', 4: 'T'}
+    while size > power:
+        size /= power
+        n += 1
+    return str(round(size, 2)) + " " + Dic_powerN[n] + 'ʙ'
 
 
 def TimeFormatter(milliseconds: int) -> str:
-    """Convert milliseconds to human-readable duration string."""
-    seconds, ms = divmod(int(milliseconds), 1000)
-    minutes, s  = divmod(seconds, 60)
-    hours, m    = divmod(minutes, 60)
-    days, h     = divmod(hours, 24)
-    parts = []
-    if days:    parts.append(f"{days}d")
-    if h:       parts.append(f"{h}h")
-    if m:       parts.append(f"{m}m")
-    if s:       parts.append(f"{s}s")
-    if not parts and ms:
-        parts.append(f"{ms}ms")
-    return " ".join(parts) or "0s"
+    seconds, milliseconds = divmod(int(milliseconds), 1000)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    tmp = ((str(days) + "ᴅ, ") if days else "") + \
+        ((str(hours) + "ʜ, ") if hours else "") + \
+        ((str(minutes) + "ᴍ, ") if minutes else "") + \
+        ((str(seconds) + "ꜱ, ") if seconds else "") + \
+        ((str(milliseconds) + "ᴍꜱ, ") if milliseconds else "")
+    return tmp[:-2] 
 
+def convert(seconds):
+    seconds = seconds % (24 * 3600)
+    hour = seconds // 3600
+    seconds %= 3600
+    minutes = seconds // 60
+    seconds %= 60      
+    return "%d:%02d:%02d" % (hour, minutes, seconds)
 
-def convert(seconds: int) -> str:
-    """Convert seconds to HH:MM:SS string."""
-    h = seconds // 3600
-    m = (seconds % 3600) // 60
-    s = seconds % 60
-    return f"{h}:{m:02d}:{s:02d}"
-
-
-async def send_log(bot, user) -> None:
-    """Log a new user to LOG_CHANNEL."""
-    if not Config.LOG_CHANNEL:
-        return
-    ist  = datetime.now(timezone("Asia/Kolkata"))
-    try:
-        await bot.send_message(
+async def send_log(b, u):
+    if Config.LOG_CHANNEL is not None:
+        curr = datetime.now(timezone("Asia/Kolkata"))
+        date = curr.strftime('%d %B, %Y')
+        time = curr.strftime('%I:%M:%S %p')
+        await b.send_message(
             Config.LOG_CHANNEL,
-            f"◈ <b>New User</b>\n\n"
-            f"<blockquote>"
-            f"Name  →  {user.mention}\n"
-            f"ID    →  <code>{user.id}</code>\n"
-            f"User  →  @{user.username or 'N/A'}\n"
-            f"Date  →  {ist.strftime('%d %B %Y  %I:%M %p')}"
-            f"</blockquote>\n"
-            f"<a href='tg://openmessage?user_id={user.id}'>Open Chat</a>",
+            f"**--Nᴇᴡ Uꜱᴇʀ Sᴛᴀʀᴛᴇᴅ Tʜᴇ Bᴏᴛ--**\n\nUꜱᴇʀ: {u.mention}\nIᴅ: `{u.id}`\nUɴ: @{u.username}\n\nDᴀᴛᴇ: {date}\nTɪᴍᴇ: {time}\n\nBy: {b.mention}"
         )
-    except Exception:
-        pass
 
+def get_readable_time(seconds: int) -> str:
+    count = 0
+    readable_time = ""
+    time_list = []
+    time_suffix_list = ["s", "m", "h", " days"]
+    while count < 4:
+        count += 1
+        if count < 3:
+            remainder, result = divmod(seconds, 60)
+        else:
+            remainder, result = divmod(seconds, 24)
+        if seconds == 0 and remainder == 0:
+            break
+        time_list.append(int(result))
+        seconds = int(remainder)
+    for x in range(len(time_list)):
+        time_list[x] = str(time_list[x]) + time_suffix_list[x]
+    if len(time_list) == 4:
+        readable_time += time_list.pop() + ", "
+    time_list.reverse()
+    readable_time += ": ".join(time_list)
+    return readable_time
 
-def add_prefix_suffix(name: str, prefix: str = "", suffix: str = "") -> str:
-    """
-    Apply prefix/suffix to a filename while preserving the extension.
-    Prefix is prepended to the stem, suffix is appended before the extension.
-    """
-    prefix = (prefix or "").strip() or None
-    suffix = (suffix or "").strip() or None
+async def get_seconds(time_string):
+    def extract_value_and_unit(ts):
+        value = ""
+        unit = ""
 
-    if not prefix and not suffix:
-        return name
+        index = 0
+        while index < len(ts) and ts[index].isdigit():
+            value += ts[index]
+            index += 1
 
-    if "." in name:
-        stem, ext = name.rsplit(".", 1)
-        ext = "." + ext
+        # FIX: Lowercase and strip trailing 's' to handle plurals (days -> day)
+        unit = ts[index:].lstrip().lower().rstrip('s') 
+
+        if value:
+            value = int(value)
+        else:
+            return 0, "" # Return 0 if no value found
+
+        return value, unit
+
+    value, unit = extract_value_and_unit(time_string)
+
+    # Use a dictionary for cleaner mapping of units to seconds
+    unit_to_seconds = {
+        's': 1, 'sec': 1, 'second': 1,
+        'min': 60, 'minute': 60,
+        'h': 3600, 'hour': 3600,
+        'd': 86400, 'day': 86400,
+        'mon': 86400 * 30, 'month': 86400 * 30,
+        'y': 86400 * 365, 'year': 86400 * 365
+    }
+
+    seconds_per_unit = unit_to_seconds.get(unit, 0)
+
+    if seconds_per_unit > 0:
+        return value * seconds_per_unit
     else:
-        stem, ext = name, ""
-
-    result = stem
-    if prefix:
-        result = prefix + result
-    if suffix:
-        result = result + " " + suffix
-
-    return result + ext
+        # Returns 0 if the unit is invalid
+        return 0

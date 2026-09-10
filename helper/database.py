@@ -1,730 +1,696 @@
-"""
-helper/database.py
-══════════════════════════════════════════════════════════════════════════════
-Optimisation principles:
-  1. get_pipeline_settings() — ONE round-trip per rename; callers never call
-     get_prefix/get_suffix/get_caption/… individually in hot paths.
-  2. Every find_one uses a projection — only requested fields travel the wire.
-  3. All writes use upsert=True — no pre-flight existence check needed.
-  4. Read-then-write ops (inc_auto_rename_today, inc_rename_count) use
-     find_one_and_update — single atomic round-trip.
-  5. get_limits() reads the full bot_settings doc once and returns all limits.
-  6. _get/_set helpers keep individual setters/getters DRY without overhead.
-══════════════════════════════════════════════════════════════════════════════
-"""
-
-from __future__ import annotations
-
-import time
-import datetime
-
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
 import motor.motor_asyncio
+import pytz
+import logging
 from config import Config
-from .utils import send_log
-from messages import log, Msg
-
-# Defaults (single source of truth)
-_D_GLOBAL_TX    = 10
-_D_USER_TX      = 3
-_D_AUTO_DAILY   = 30
-_D_TRANSMISSION  = 4
-_D_MANUAL_DAILY  = 10
-
-_META_DEFAULTS = {
-    "title": "", "author": "", "artist": "",
-    "audio": "", "video": "", "subtitle": "", "comment": "",
-}
-
-# Projection for full pipeline load
-_PIPELINE_PROJ = {
-    "file_id": 1, "caption": 1, "prefix": 1, "suffix": 1,
-    "metadata": 1, "metadata_fields": 1,
-    "dump_channel": 1, "dump_mode": 1,
-    "sample_duration": 1, "screenshot_count": 1, "upscale_factor": 1,
-    "rename_mode": 1, "format_template": 1, "rename_source": 1,
-    "auto_media_type": 1, "auto_rename_daily": 1,
-    "manual_rename_daily": 1,
-    "premium": 1, "premium_expiry": 1,
-}
-
-
-class Database:
-
-    def __init__(self, uri: str, database_name: str):
-        self._client    = motor.motor_asyncio.AsyncIOMotorClient(uri)
-        self.jishubotz  = self._client[database_name]
-        self.col        = self.jishubotz.user
-        self.bannedList = self.jishubotz.bannedList
-
-    # ─────────────────────── schema ─────────────────────────────────────────
-
-    def new_user(self, id: int) -> dict:
+from datetime import timedelta, datetime, date, timezone
+from helper.utils import send_log
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+class Seishiro:
+    def __init__(self, uri, database_name):
+        try:
+            self._client = motor.motor_asyncio.AsyncIOMotorClient(uri)
+            self._client.server_info()
+            logging.info("Successfully connected to MongoDB")
+        except Exception as e:
+            logging.error(f"Failed to connect to MongoDB: {e}")
+            raise e
+        self.database = self._client[database_name]
+        self.channel_data = self.database['channels']
+        self.admins_data = self.database['admins']
+        self.autho_user_data = self.database['autho_user']
+        self.fsub_data = self.database['fsub']
+        self.rqst_fsub_data = self.database['request_forcesub']
+        self.rqst_fsub_Channel_data = self.database['request_forcesub_channel']
+        self.counts = self.database['counts']
+        self.verification_data = self.database['verification']
+        self.premium_users = self.database['premium_users']
+        self.verification_settings = self.database['verification_settings']
+        self.banned_users = self.database['banned_users']
+        self.col = self.database.users
+        self.timezone = timezone.utc
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    def new_user(self, id, username=None):
         return dict(
             _id=int(id),
-            file_id=None, caption=None, prefix=None, suffix=None,
-            metadata=False, metadata_code="@Animes_Ocean",
-            metadata_fields=dict(_META_DEFAULTS),
-            dump_channel=None, sample_video=False,
-            screenshot=False, dump_mode=False,
-            sample_duration=30, screenshot_count=6, upscale_factor=2,
-            rename_mode="manual", format_template=None,
-            rename_source="filename", auto_media_type=None,
-            premium=False, premium_expiry=None,
+            username=username.lower() if username else None,
+            join_date=date.today().isoformat(),
+            file_id=None,
+            caption=None,
+            verification_mode_1=True,
+            verification_mode_2=True,
+            metadata=True,
+            metadata_code="Telegram : @RexBots_Official",
+            format_template=None,
+            rename_count=0,
+            ban_status=dict(
+                is_banned=False,
+                ban_duration=0,
+                banned_on=date.max.isoformat(),
+                ban_reason='',
+            )
         )
-
-    # ─────────────────────── core helpers ───────────────────────────────────
-
-    async def _get(self, user_id: int, field: str, default=None):
-        """Single-field getter with projection."""
-        doc = await self.col.find_one({"_id": int(user_id)}, {field: 1})
-        return (doc or {}).get(field, default)
-
-    async def _set(self, user_id: int, field: str, value) -> None:
-        """Single-field upsert-safe setter."""
-        await self.col.update_one(
-            {"_id": int(user_id)}, {"$set": {field: value}}, upsert=True,
-        )
-
-    # ─────────────────────── pipeline bulk-load ──────────────────────────────
-
-    async def get_pipeline_settings(self, user_id: int) -> dict:
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def save_verification(self, user_id, verification_type):
         """
-        Return ALL settings needed by the rename pipeline in ONE round-trip.
-
-        Use this in _pipeline and _run_pipeline instead of calling
-        get_prefix / get_suffix / get_caption / get_metadata … individually.
-
-        Returned dict keys:
-          thumbnail, caption, prefix, suffix,
-          metadata (bool), metadata_fields (dict),
-          dump_channel, dump_mode (bool),
-          sample_duration, screenshot_count, upscale_factor,
-          rename_mode, format_template, rename_source, auto_media_type,
-          premium (bool), is_admin (bool), auto_daily_count (int today)
+        Save verification event to verification_data collection
+        This creates a separate record for each verification event
         """
-        doc = await self.col.find_one({"_id": int(user_id)}, _PIPELINE_PROJ) or {}
-
-        is_admin   = int(user_id) in Config.ADMIN
-        is_premium = is_admin
-        if not is_premium and doc.get("premium"):
-            expiry = doc.get("premium_expiry")
-            is_premium = (expiry is None or expiry >= time.time())
-
-        today             = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        daily_count       = int((doc.get("auto_rename_daily") or {}).get(today, 0))
-        manual_day_count  = int((doc.get("manual_rename_daily") or {}).get(today, 0))
-
-        raw_fields  = doc.get("metadata_fields") or {}
-        return {
-            "thumbnail":        doc.get("file_id"),
-            "caption":          doc.get("caption"),
-            "prefix":           doc.get("prefix") or "",
-            "suffix":           doc.get("suffix") or "",
-            "metadata":         bool(doc.get("metadata", False)),
-            "metadata_fields":  {**_META_DEFAULTS, **raw_fields},
-            "dump_channel":     doc.get("dump_channel"),
-            "dump_mode":        bool(doc.get("dump_mode", False)),
-            "sample_duration":  int(doc.get("sample_duration",   30)),
-            "screenshot_count": int(doc.get("screenshot_count",  6)),
-            "upscale_factor":   int(doc.get("upscale_factor",    2)),
-            "rename_mode":      doc.get("rename_mode", "manual"),
-            "format_template":  doc.get("format_template"),
-            "rename_source":    doc.get("rename_source", "filename"),
-            "auto_media_type":  doc.get("auto_media_type"),
-            "premium":            is_premium,
-            "is_admin":           is_admin,
-            "auto_daily_count":   daily_count,
-            "manual_daily_count": manual_day_count,
+        now = datetime.now(self.timezone)
+        verification = {
+            "user_id": int(user_id),
+            "verified_at": now,
+            "verification_type": verification_type,
+            "date": now.date().isoformat()
         }
+        await self.verification_data.insert_one(verification)
+        logging.info(f"Verification event saved for user {user_id}, type {verification_type} at {now}")
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    def get_start_end_dates_verification(self, time_period, year=None):
+        """Get start and end dates for verification counting"""
+        now = datetime.now(self.timezone)
+        
+        if time_period == 'today':
+            start_datetime = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            end_datetime = now.replace(hour=23, minute=59, second=59, microsecond=999999)
+        elif time_period == 'yesterday':
+            yesterday = now - timedelta(days=1)
+            start_datetime = yesterday.replace(hour=0, minute=0, second=0, microsecond=0)
+            end_datetime = yesterday.replace(hour=23, minute=59, second=59, microsecond=999999)
+        elif time_period == 'this_week':
+            start_datetime = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+            end_datetime = now
+        elif time_period == 'this_month':
+            start_datetime = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            end_datetime = now
+        elif time_period == 'last_month':
+            first_day_of_current_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            last_day_of_last_month = first_day_of_current_month - timedelta(microseconds=1)
+            start_datetime = last_day_of_last_month.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            end_datetime = last_day_of_last_month.replace(hour=23, minute=59, second=59, microsecond=999999)
+        elif time_period == 'year' and year:
+            start_datetime = datetime(year, 1, 1, tzinfo=self.timezone)
+            end_datetime = datetime(year, 12, 31, 23, 59, 59, 999999, tzinfo=self.timezone)
+        else:
+            raise ValueError("Invalid time period")
+        
+        return start_datetime, end_datetime
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def get_vr_count_combined(self, time_period, year=None):
+        """
+        Get verification count from verification_data collection
+        This counts verification events that occurred in the given time period
+        """
+        try:
+            start_datetime, end_datetime = self.get_start_end_dates_verification(time_period, year)
+            
+            # Make sure both datetimes are timezone-aware
+            if start_datetime.tzinfo is None:
+                start_datetime = start_datetime.replace(tzinfo=self.timezone)
+            if end_datetime.tzinfo is None:
+                end_datetime = end_datetime.replace(tzinfo=self.timezone)
+            
+            # Count verification events in the time period
+            count = await self.verification_data.count_documents({
+                'verified_at': {
+                    '$gte': start_datetime,
+                    '$lte': end_datetime
+                }
+            })
+            
+            # Debug: Show total verifications ever
+            total_verifications = await self.verification_data.count_documents({})
+            
+            logging.info(f"Verification count for {time_period}: {count} (Total ever: {total_verifications}) (from {start_datetime} to {end_datetime})")
+            return count
+            
+        except Exception as e:
+            logging.error(f"Error getting verification count for {time_period}: {e}")
+            return 0
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def db_verify_status(self, user_id):
+        default_verify = {
+            'is_verified_1': False,
+            'verified_time_1': 0,
+            'is_verified_2': False,
+            'verified_time_2': 0,
+        }
+        user = await self.col.find_one({'_id': user_id})
+        if user:
+            return {
+                'verify_status_1': user.get('verify_status_1', default_verify),
+                'verify_status_2': user.get('verify_status_2', default_verify)
+            }
+        return {'verify_status_1': default_verify, 'verify_status_2': default_verify}
 
-    # ─────────────────────── user management ────────────────────────────────
+    async def get_verify_status(self, user_id):
+        return await self.db_verify_status(user_id)
 
-    async def add_user(self, b, m) -> None:
+    async def update_verify_status(self, user_id, is_verified_1=False, verified_time_1=None, is_verified_2=False, verified_time_2=None):
+        # Ensure user exists first
+        await self.ensure_user_exists(user_id)
+        
+        # Use current time if not provided
+        current_time = datetime.now(self.timezone)
+        
+        verify_data = {
+            'verify_status_1': {
+                'is_verified_1': is_verified_1,
+                'verified_time_1': verified_time_1 if verified_time_1 else current_time,
+            },
+            'verify_status_2': {
+                'is_verified_2': is_verified_2,
+                'verified_time_2': verified_time_2 if verified_time_2 else current_time,
+            }
+        }
+        
+        logging.info(f"Updating verification status for user {user_id}: {verify_data}")
+        await self.db_update_verify_status(user_id, verify_data)
+        
+        # Save verification event to verification_data collection
+        if is_verified_1:
+            await self.save_verification(user_id, verification_type=1)
+        if is_verified_2:
+            await self.save_verification(user_id, verification_type=2)
+
+    async def db_update_verify_status(self, user_id, verify_data):
+        await self.col.update_one({'_id': user_id}, {'$set': verify_data})
+
+    async def get_verification_mode_1(self):
+        settings = await self.verification_settings.find_one({'_id': 'global_settings'})
+        return settings.get('verify_status_1', False) if settings else False
+    
+    async def set_verification_mode_1(self, status: bool):
+        await self.verification_settings.update_one(
+            {'_id': 'global_settings'}, 
+            {'$set': {'verify_status_1': status}},
+            upsert=True
+        )
+
+    async def get_verification_mode_2(self):
+        settings = await self.verification_settings.find_one({'_id': 'global_settings'})
+        return settings.get('verify_status_2', False) if settings else False
+    
+    async def set_verification_mode_2(self, status: bool):
+        await self.verification_settings.update_one(
+            {'_id': 'global_settings'}, 
+            {'$set': {'verify_status_2': status}},
+            upsert=True
+        )
+  # ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --  
+    async def get_verification_settings(self):
+        settings = await self.verification_settings.find_one({'_id': 'global_settings'})
+        if not settings:
+            default_settings = {
+                '_id': 'global_settings',
+                'verify_token_1': "not set",
+                'verify_status_1': False,
+                'api_link_1': "not set",
+                'verify_token_2': "not set",
+                'verify_status_2': False,
+                'api_link_2': "not set"
+            }
+            await self.verification_settings.insert_one(default_settings)
+            settings = default_settings
+        return settings
+
+    async def update_verification_settings(self, verify_token_1=None, api_link_1=None, verify_token_2=None, api_link_2=None):
+        settings_to_update = {}
+        if verify_token_1 is not None:
+            settings_to_update['verify_token_1'] = verify_token_1
+        if api_link_1 is not None:
+            settings_to_update['api_link_1'] = api_link_1
+        if verify_token_2 is not None:
+            settings_to_update['verify_token_2'] = verify_token_2
+        if api_link_2 is not None:
+            settings_to_update['api_link_2'] = api_link_2
+
+        if settings_to_update:
+            await self.verification_settings.update_one(
+                {"_id": "global_settings"},
+                {"$set": settings_to_update},
+                upsert=True
+            )
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def set_verify_1(self, api_link: str, verify_token: str):
+        """Sets the API link and verification token for verification method 1."""
+        await self.update_verification_settings(api_link_1=api_link, verify_token_1=verify_token)
+
+    async def set_verify_2(self, api_link: str, verify_token: str):
+        """Sets the API link and verification token for verification method 2."""
+        await self.update_verification_settings(api_link_2=api_link, verify_token_2=verify_token)
+
+    async def add_user(self, b, m):
         u = m.from_user
-        if not await self.col.find_one({"_id": int(u.id)}, {"_id": 1}):
-            await self.col.insert_one(self.new_user(u.id))
-            await send_log(b, u)
+        if not await self.is_user_exist(u.id):
+            user = self.new_user(u.id, u.username)
+            try:
+                await self.col.insert_one(user)
+                logging.info(f"New user added: {u.id}")
+                await send_log(b, u)
+            except Exception as e:
+                logging.error(f"Error adding user {u.id}: {e}")
+        else:
+            logging.info(f"User {u.id} already exists") 
 
-    async def is_user_exist(self, user_id: int) -> bool:
-        return bool(await self.col.find_one({"_id": int(user_id)}, {"_id": 1}))
+    async def ensure_user_exists(self, user_id, username=None):
+        """Ensure user exists in database before operations"""
+        if not await self.is_user_exist(user_id):
+            user = self.new_user(user_id, username)
+            try:
+                await self.col.insert_one(user)
+                logging.info(f"User {user_id} created in database")
+                return True
+            except Exception as e:
+                logging.error(f"Error creating user {user_id}: {e}")
+                return False
+        return True
+ # ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --               
+    async def get_user(self, user_id):
+        user_data = await self.col.find_one({"_id": user_id})
+        return user_data
 
-    async def total_users_count(self) -> int:
-        return await self.col.count_documents({})
+    async def update_user(self, user_data):
+        await self.col.update_one({"_id": user_data["_id"]}, {"$set": user_data}, upsert=True)
+
+    async def is_user_exist(self, id):
+        try:
+            user = await self.col.find_one({"_id": int(id)})
+            return bool(user)
+        except Exception as e:
+            logging.error(f"Error checking if user {id} exists: {e}")
+            return False
+
+    async def total_users_count(self):
+        try:
+            count = await self.col.count_documents({})
+            return count
+        except Exception as e:
+            logging.error(f"Error counting users: {e}")
+            return 0
 
     async def get_all_users(self):
-        return self.col.find({})
-
-    async def delete_user(self, user_id: int) -> None:
-        await self.col.delete_many({"_id": int(user_id)})
-
-    # ─────────────────────── thumbnail ──────────────────────────────────────
-
-    async def set_thumbnail(self, user_id: int, file_id) -> None:
-        await self._set(user_id, "file_id", file_id)
-
-    async def get_thumbnail(self, user_id: int):
-        return await self._get(user_id, "file_id")
-
-    # ─────────────────────── caption ────────────────────────────────────────
-
-    async def set_caption(self, user_id: int, caption) -> None:
-        await self._set(user_id, "caption", caption)
-
-    async def get_caption(self, user_id: int):
-        return await self._get(user_id, "caption")
-
-    # ─────────────────────── prefix / suffix ────────────────────────────────
-
-    async def set_prefix(self, user_id: int, value) -> None:
-        await self._set(user_id, "prefix", value)
-
-    async def get_prefix(self, user_id: int):
-        return await self._get(user_id, "prefix")
-
-    async def set_suffix(self, user_id: int, value) -> None:
-        await self._set(user_id, "suffix", value)
-
-    async def get_suffix(self, user_id: int):
-        return await self._get(user_id, "suffix")
-
-    # ─────────────────────── metadata toggle ────────────────────────────────
-
-    async def set_metadata(self, user_id: int, value: bool) -> None:
-        await self.col.update_one(
-            {"_id": int(user_id)}, {"$set": {"metadata": bool(value)}}, upsert=True,
-        )
-
-    async def get_metadata(self, user_id: int) -> bool:
-        return bool(await self._get(user_id, "metadata", False))
-
-    async def set_metadata_code(self, user_id: int, code: str) -> None:
-        await self._set(user_id, "metadata_code", code)
-
-    async def get_metadata_code(self, user_id: int) -> str:
-        return await self._get(user_id, "metadata_code", "")
-
-    # ─────────────────────── per-field metadata ─────────────────────────────
-
-    async def set_metadata_field(self, user_id: int, field: str, value: str) -> None:
-        await self.col.update_one(
-            {"_id": int(user_id)},
-            {"$set": {f"metadata_fields.{field}": value}},
-            upsert=True,
-        )
-
-    async def get_metadata_fields(self, user_id: int) -> dict:
-        doc = await self.col.find_one({"_id": int(user_id)}, {"metadata_fields": 1}) or {}
-        return {**_META_DEFAULTS, **(doc.get("metadata_fields") or {})}
-
-    async def get_metadata_field(self, user_id: int, field: str) -> str:
-        fields = await self.get_metadata_fields(user_id)
-        return fields.get(field, "")
-
-    # ─────────────────────── ban management ─────────────────────────────────
-
-    async def ban_user(self, user_id: int) -> bool:
-        if await self.bannedList.find_one({"banId": int(user_id)}, {"_id": 1}):
-            return False
-        await self.bannedList.insert_one({"banId": int(user_id)})
-        return True
-
-    async def is_banned(self, user_id: int) -> bool:
-        return bool(await self.bannedList.find_one({"banId": int(user_id)}, {"_id": 1}))
-
-    async def is_unbanned(self, user_id: int) -> bool:
         try:
-            r = await self.bannedList.delete_one({"banId": int(user_id)})
-            return r.deleted_count > 0
+            all_users = self.col.find({})
+            return all_users
         except Exception as e:
-            log.error(Msg.DB_UNBAN_ERR, user_id=user_id, error=e)
+            logging.error(f"Error getting all users: {e}")
+            return None
+
+    async def delete_user(self, user_id):
+        try:
+            await self.col.delete_many({"_id": int(user_id)})
+        except Exception as e:
+            logging.error(f"Error deleting user {user_id}: {e}")
+
+    # ADMIN DATA
+    async def admin_exist(self, admin_id: int):
+        found = await self.admins_data.find_one({'_id': admin_id})
+        return bool(found)
+
+    async def add_admin(self, admin_id: int):
+        if not await self.admin_exist(admin_id):
+            await self.admins_data.insert_one({'_id': admin_id})
+
+    async def del_admin(self, admin_id: int):
+        if await self.admin_exist(admin_id):
+            await self.admins_data.delete_one({'_id': admin_id})
+
+    async def get_all_admins(self):
+        users_docs = await self.admins_data.find().to_list(length=None)
+        user_ids = [doc['_id'] for doc in users_docs]
+        return user_ids
+
+    # CHANNEL MANAGEMENT
+    async def channel_exist(self, channel_id: int):
+        found = await self.fsub_data.find_one({'_id': channel_id})
+        return bool(found)
+
+    async def add_channel(self, channel_id: int):
+        if not await self.channel_exist(channel_id):
+            await self.fsub_data.insert_one({'_id': channel_id})
+
+    async def rem_channel(self, channel_id: int):
+        if await self.channel_exist(channel_id):
+            await self.fsub_data.delete_one({'_id': channel_id})
+
+    async def show_channels(self):
+        channel_docs = await self.fsub_data.find().to_list(length=None)
+        channel_ids = [doc['_id'] for doc in channel_docs]
+        return channel_ids
+
+    async def get_channel_mode(self, channel_id: int):
+        data = await self.fsub_data.find_one({'_id': channel_id})
+        return data.get("mode", "off") if data else "off"
+
+    async def set_channel_mode(self, channel_id: int, mode: str):
+        await self.fsub_data.update_one(
+            {'_id': channel_id},
+            {'$set': {'mode': mode}},
+            upsert=True
+        )
+
+    # REQUEST FORCE-SUB MANAGEMENT
+    async def req_user(self, channel_id: int, user_id: int):
+        try:
+            await self.rqst_fsub_Channel_data.update_one(
+                {'_id': int(channel_id)},
+                {'$addToSet': {'user_ids': int(user_id)}},
+                upsert=True
+            )
+        except Exception as e:
+            logging.error(f"[DB ERROR] Failed to add user to request list: {e}")
+
+    async def del_req_user(self, channel_id: int, user_id: int):
+        await self.rqst_fsub_Channel_data.update_one(
+            {'_id': channel_id},
+            {'$pull': {'user_ids': user_id}}
+        )
+
+    async def req_user_exist(self, channel_id: int, user_id: int):
+        try:
+            found = await self.rqst_fsub_Channel_data.find_one({
+                '_id': int(channel_id),
+                'user_ids': int(user_id)
+            })
+            return bool(found)
+        except Exception as e:
+            logging.error(f"[DB ERROR] Failed to check request list: {e}")
             return False
 
-    # ─────────────────────── user settings ──────────────────────────────────
+    async def reqChannel_exist(self, channel_id: int):
+        channel_ids = await self.show_channels()
+        return channel_id in channel_ids
 
-    async def set_dump_channel(self, user_id: int, channel_id: int | None) -> None:
-        await self._set(user_id, "dump_channel", channel_id)
-
-    async def get_dump_channel(self, user_id: int) -> int | None:
-        return await self._get(user_id, "dump_channel")
-
-    async def set_sample_video(self, user_id: int, value: bool) -> None:
-        await self._set(user_id, "sample_video", bool(value))
-
-    async def get_sample_video(self, user_id: int) -> bool:
-        return bool(await self._get(user_id, "sample_video", False))
-
-    async def set_screenshot(self, user_id: int, value: bool) -> None:
-        await self._set(user_id, "screenshot", bool(value))
-
-    async def get_screenshot(self, user_id: int) -> bool:
-        return bool(await self._get(user_id, "screenshot", False))
-
-    async def set_dump_mode(self, user_id: int, value: bool) -> None:
-        await self._set(user_id, "dump_mode", bool(value))
-
-    async def get_dump_mode(self, user_id: int) -> bool:
-        return bool(await self._get(user_id, "dump_mode", False))
-
-    async def set_sample_duration(self, user_id: int, value: int) -> None:
-        await self._set(user_id, "sample_duration", int(value))
-
-    async def get_sample_duration(self, user_id: int) -> int:
-        return int(await self._get(user_id, "sample_duration", 30))
-
-    async def set_screenshot_count(self, user_id: int, value: int) -> None:
-        await self._set(user_id, "screenshot_count", int(value))
-
-    async def get_screenshot_count(self, user_id: int) -> int:
-        return int(await self._get(user_id, "screenshot_count", 6))
-
-    async def set_upscale_factor(self, user_id: int, value: int) -> None:
-        await self._set(user_id, "upscale_factor", int(value))
-
-    async def get_upscale_factor(self, user_id: int) -> int:
-        return int(await self._get(user_id, "upscale_factor", 2))
-
-    async def get_user_settings(self, user_id: int) -> dict:
-        """Bulk settings read — single round-trip."""
-        proj = {
-            "dump_channel": 1, "sample_video": 1, "screenshot": 1,
-            "dump_mode": 1, "sample_duration": 1,
-            "screenshot_count": 1, "upscale_factor": 1,
+    # Premium Management - Fixed implementation
+    async def add_premium(self, user_id: int, duration_days: int = 30):
+        """Add premium access for a user"""
+        expiration_time = datetime.now(self.timezone) + timedelta(days=duration_days)
+        premium_data = {
+            "_id": user_id,
+            "expiry_time": expiration_time,
+            "is_premium": True
         }
-        doc = await self.col.find_one({"_id": int(user_id)}, proj) or {}
-        return {
-            "dump_channel":     doc.get("dump_channel"),
-            "sample_video":     bool(doc.get("sample_video",     False)),
-            "screenshot":       bool(doc.get("screenshot",       False)),
-            "dump_mode":        bool(doc.get("dump_mode",        False)),
-            "sample_duration":  int(doc.get("sample_duration",   30)),
-            "screenshot_count": int(doc.get("screenshot_count",  6)),
-            "upscale_factor":   int(doc.get("upscale_factor",    2)),
-        }
-
-    # ─────────────────────── upscale daily usage ─────────────────────────────
-
-    async def get_upscale_uses_today(self, user_id: int) -> int:
-        today = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        doc   = await self.col.find_one({"_id": int(user_id)}, {"upscale_uses": 1}) or {}
-        rec   = doc.get("upscale_uses") or {}
-        return int(rec.get("count", 0)) if isinstance(rec, dict) and rec.get("date") == today else 0
-
-    async def inc_upscale_uses(self, user_id: int) -> int:
-        today   = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        doc     = await self.col.find_one({"_id": int(user_id)}, {"upscale_uses": 1}) or {}
-        rec     = doc.get("upscale_uses") or {}
-        count   = (int(rec.get("count", 0)) + 1) if isinstance(rec, dict) and rec.get("date") == today else 1
         await self.col.update_one(
-            {"_id": int(user_id)},
-            {"$set": {"upscale_uses": {"date": today, "count": count}}},
-            upsert=True,
+            {"_id": user_id}, 
+            {"$set": premium_data}, 
+            upsert=True
         )
+
+    async def has_premium_access(self, user_id):
+        user_data = await self.get_user(user_id)
+        if user_data:
+            expiry_time = user_data.get("expiry_time")
+            if expiry_time is None:
+                return False
+            elif isinstance(expiry_time, datetime):
+                # Get current time with timezone
+                current_time = datetime.now(self.timezone)
+                
+                # MongoDB returns datetime as naive even if stored as aware
+                # Add timezone info back if it's missing
+                if expiry_time.tzinfo is None:
+                    expiry_time = expiry_time.replace(tzinfo=self.timezone)
+                
+                # Now both are timezone-aware, safe to compare
+                if current_time <= expiry_time:
+                    return True
+                else:
+                    # Premium expired, remove it
+                    await self.col.update_one({"_id": user_id}, {"$set": {"expiry_time": None, "is_premium": False}})
+            else:
+                # Invalid expiry_time format, clean it up
+                await self.col.update_one({"_id": user_id}, {"$set": {"expiry_time": None, "is_premium": False}})
+        return False
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def get_expired(self, current_time=None):
+        if current_time is None:
+            current_time = datetime.now(self.timezone)
+        expired_users = []
+        async for user in self.col.find({"expiry_time": {"$lt": current_time}}):
+            expired_users.append(user)
+        return expired_users
+
+    async def remove_premium_access(self, user_id):
+        return await self.col.update_one(
+            {"_id": user_id}, 
+            {"$set": {"expiry_time": None, "is_premium": False}}
+        )
+
+    async def all_premium_users(self):
+        count = await self.col.count_documents({
+            "expiry_time": {"$gt": datetime.now(self.timezone)}
+        })
         return count
 
-    # ─────────────────────── premium ────────────────────────────────────────
+    async def set_thumbnail(self, id, file_id):
+        try:
+            await self.col.update_one({"_id": int(id)}, {"$set": {"file_id": file_id}})
+        except Exception as e:
+            logging.error(f"Error setting thumbnail for user {id}: {e}")
 
-    async def set_premium(self, user_id: int, value: bool, expiry=None) -> None:
-        await self.col.update_one(
-            {"_id": int(user_id)},
-            {"$set": {"premium": bool(value), "premium_expiry": expiry}},
-            upsert=True,
-        )
+    async def get_thumbnail(self, id):
+        try:
+            user = await self.col.find_one({"_id": int(id)})
+            return user.get("file_id", None) if user else None
+        except Exception as e:
+            logging.error(f"Error getting thumbnail for user {id}: {e}")
+            return None
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def set_caption(self, id, caption):
+        try:
+            await self.col.update_one({"_id": int(id)}, {"$set": {"caption": caption}})
+        except Exception as e:
+            logging.error(f"Error setting caption for user {id}: {e}")
 
-    async def is_premium(self, user_id: int) -> bool:
-        if int(user_id) in Config.ADMIN:
-            return True
-        doc = await self.col.find_one(
-            {"_id": int(user_id)}, {"premium": 1, "premium_expiry": 1}
-        ) or {}
-        if not doc.get("premium"):
-            return False
-        expiry = doc.get("premium_expiry")
-        if expiry is not None and expiry < time.time():
-            await self.set_premium(int(user_id), False)
-            return False
-        return True
+    async def get_caption(self, id):
+        try:
+            user = await self.col.find_one({"_id": int(id)})
+            return user.get("caption", None) if user else None
+        except Exception as e:
+            logging.error(f"Error getting caption for user {id}: {e}")
+            return None
 
-    async def get_premium_info(self, user_id: int):
-        return await self.col.find_one({"_id": int(user_id)})
-
-    async def get_all_premium_users(self):
-        return self.col.find({"premium": True})
-
-    # ─────────────────────── panel images ───────────────────────────────────
-
-    async def get_panel_images(self) -> dict:
-        return await self.jishubotz.panel.find_one({"_id": 0}) or {}
-
-    async def set_panel_image(self, key: str, file_id: str) -> None:
-        await self.jishubotz.panel.update_one(
-            {"_id": 0}, {"$set": {key: file_id}}, upsert=True,
-        )
-
-    async def del_panel_image(self, key: str) -> None:
-        await self.jishubotz.panel.update_one(
-            {"_id": 0}, {"$unset": {key: ""}}, upsert=True,
-        )
-
-    async def get_pic(self, key: str, fallback: str | None = None) -> str | None:
-        doc = await self.jishubotz.panel.find_one({"_id": 0}, {key: 1}) or {}
-        return doc.get(key) or fallback
-
-    # ─────────────────────── bot-level settings ──────────────────────────────
-
-    async def get_bot_setting(self, key: str, default=None):
-        doc = await self.jishubotz.bot_settings.find_one({"_id": 0}, {key: 1}) or {}
-        return doc.get(key, default)
-
-    async def set_bot_setting(self, key: str, value) -> None:
-        await self.jishubotz.bot_settings.update_one(
-            {"_id": 0}, {"$set": {key: value}}, upsert=True,
-        )
-
-    async def get_limits(self) -> tuple[int, int, int, int, int]:
-        """Single round-trip: (global, user, auto_daily, transmission, manual_daily)."""
-        doc = await self.jishubotz.bot_settings.find_one({"_id": 0}) or {}
-        return (
-            int(doc.get("global_limit",       _D_GLOBAL_TX)),
-            int(doc.get("user_limit",          _D_USER_TX)),
-            int(doc.get("auto_daily_limit",    _D_AUTO_DAILY)),
-            int(doc.get("transmission_limit",  _D_TRANSMISSION)),
-            int(doc.get("manual_daily_limit",  _D_MANUAL_DAILY)),
-        )
-
-    async def set_limits(
-        self,
-        global_limit:       int | None = None,
-        user_limit:         int | None = None,
-        auto_daily_limit:   int | None = None,
-        transmission_limit: int | None = None,
-        manual_daily_limit: int | None = None,
-    ) -> None:
-        update = {}
-        if global_limit       is not None: update["global_limit"]       = int(global_limit)
-        if user_limit         is not None: update["user_limit"]         = int(user_limit)
-        if auto_daily_limit   is not None: update["auto_daily_limit"]   = int(auto_daily_limit)
-        if transmission_limit is not None: update["transmission_limit"] = int(transmission_limit)
-        if manual_daily_limit is not None: update["manual_daily_limit"] = int(manual_daily_limit)
-        if update:
-            await self.jishubotz.bot_settings.update_one(
-                {"_id": 0}, {"$set": update}, upsert=True,
+    async def set_format_template(self, id, format_template):
+        try:
+            result = await self.col.update_one(
+                {"_id": int(id)}, 
+                {"$set": {"format_template": format_template}},
+                upsert=True
             )
+            logging.info(f"Format template set for user {id}: {format_template}, Modified: {result.modified_count}, Upserted: {result.upserted_id}")
+            return True
+        except Exception as e:
+            logging.error(f"Error setting format template for user {id}: {e}")
+            return False
 
-    async def get_auto_daily_limit(self) -> int:
-        doc = await self.jishubotz.bot_settings.find_one(
-            {"_id": 0}, {"auto_daily_limit": 1}
-        ) or {}
-        return int(doc.get("auto_daily_limit", _D_AUTO_DAILY))
-
-    async def get_manual_daily_limit(self) -> int:
-        doc = await self.jishubotz.bot_settings.find_one(
-            {"_id": 0}, {"manual_daily_limit": 1}
-        ) or {}
-        return int(doc.get("manual_daily_limit", _D_MANUAL_DAILY))
-
-    async def get_transmission_limit(self) -> int:
-        doc = await self.jishubotz.bot_settings.find_one(
-            {"_id": 0}, {"transmission_limit": 1}
-        ) or {}
-        return int(doc.get("transmission_limit", _D_TRANSMISSION))
-
-    # ── Manual rename daily counter ────────────────────────────────────────────
-
-    async def get_manual_rename_today(self, user_id: int) -> int:
-        today = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        doc   = await self.col.find_one(
-            {"_id": int(user_id)}, {f"manual_rename_daily.{today}": 1}
-        ) or {}
-        return int((doc.get("manual_rename_daily") or {}).get(today, 0))
-
-    async def inc_manual_rename_today(self, user_id: int) -> int:
-        today  = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        result = await self.col.find_one_and_update(
-            {"_id": int(user_id)},
-            {"$inc": {f"manual_rename_daily.{today}": 1}},
-            upsert=True, return_document=True,
-        )
-        return int((result or {}).get("manual_rename_daily", {}).get(today, 1))
-
-    # ─────────────────────── rename history & count ──────────────────────────
-
-    async def record_rename(self, user_id: int, original: str, renamed: str) -> None:
-        entry = {"original": original, "renamed": renamed, "ts": time.time()}
-        await self.col.update_one(
-            {"_id": int(user_id)},
-            {"$push": {"rename_history": {"$each": [entry], "$slice": -20}}},
-            upsert=True,
-        )
-
-    async def get_rename_history(self, user_id: int) -> list:
-        doc = await self.col.find_one({"_id": int(user_id)}, {"rename_history": 1}) or {}
-        return doc.get("rename_history", [])
-
-    async def inc_rename_count(self, user_id: int) -> int:
-        result = await self.col.find_one_and_update(
-            {"_id": int(user_id)},
-            {"$inc": {"total_renames": 1}},
-            upsert=True, return_document=True,
-        )
-        return int((result or {}).get("total_renames", 1))
-
-    async def get_rename_count(self, user_id: int) -> int:
-        doc = await self.col.find_one({"_id": int(user_id)}, {"total_renames": 1}) or {}
-        return int(doc.get("total_renames", 0))
-
-    # ─────────────────────── file-to-link storage ────────────────────────────
-
-    async def save_file(self, doc: dict) -> None:
-        await self.jishubotz.files.insert_one(doc)
-
-    async def get_file(self, token: str) -> dict | None:
-        doc = await self.jishubotz.files.find_one({"_id": token})
-        if not doc:
+    async def get_format_template(self, id):
+        try:
+            user = await self.col.find_one({"_id": int(id)})
+            if user:
+                template = user.get("format_template", None)
+                logging.info(f"Retrieved format template for user {id}: {template}")
+                return template
+            else:
+                logging.warning(f"User {id} not found in database")
+                return None
+        except Exception as e:
+            logging.error(f"Error getting format template for user {id}: {e}")
             return None
-        expires = doc.get("expires_at")
-        if expires and expires < time.time():
-            await self.jishubotz.files.delete_one({"_id": token})
+
+    async def set_media_preference(self, id, media_type):
+        try:
+            await self.col.update_one(
+                {"_id": int(id)}, {"$set": {"media_type": media_type}}
+            )
+        except Exception as e:
+            logging.error(f"Error setting media preference for user {id}: {e}")
+
+    async def get_media_preference(self, id):
+        try:
+            user = await self.col.find_one({"_id": int(id)})
+            return user.get("media_type", None) if user else None
+        except Exception as e:
+            logging.error(f"Error getting media preference for user {id}: {e}")
             return None
-        return doc
 
-    async def get_user_files(self, user_id: int, limit: int = 20) -> list:
-        now    = time.time()
-        cursor = self.jishubotz.files.find(
-            {"user_id": int(user_id), "batch_id": None}
-        ).sort("created_at", -1).limit(limit)
-        result = []
-        async for doc in cursor:
-            expires = doc.get("expires_at")
-            if expires and expires < now:
-                await self.jishubotz.files.delete_one({"_id": doc["_id"]})
-                continue
-            result.append(doc)
-        return result
+    async def set_rename_source(self, id, source):
+        """Persist the user's chosen metadata-extraction source.
+        One of: 'filename', 'caption', 'both'."""
+        if source not in ("filename", "caption", "both"):
+            source = "filename"
+        try:
+            await self.col.update_one(
+                {"_id": int(id)},
+                {"$set": {"rename_source": source}},
+                upsert=True
+            )
+            return True
+        except Exception as e:
+            logging.error(f"Error setting rename source for user {id}: {e}")
+            return False
 
-    async def delete_user_file(self, token: str, user_id: int) -> bool:
-        r = await self.jishubotz.files.delete_one({"_id": token, "user_id": int(user_id)})
-        return r.deleted_count > 0
+    async def get_rename_source(self, id):
+        """Returns the user's metadata-extraction source, defaulting to
+        'filename' (the pre-existing behaviour) if never set."""
+        try:
+            user = await self.col.find_one({"_id": int(id)})
+            if user:
+                return user.get("rename_source", "filename")
+            return "filename"
+        except Exception as e:
+            logging.error(f"Error getting rename source for user {id}: {e}")
+            return "filename"
 
-    async def delete_all_user_files(self, user_id: int) -> int:
-        r = await self.jishubotz.files.delete_many({"user_id": int(user_id)})
-        return r.deleted_count
-
-    async def count_user_files(self, user_id: int) -> int:
-        return await self.jishubotz.files.count_documents({"user_id": int(user_id)})
-
-    # ─────────────────────── batch storage ──────────────────────────────────
-
-    async def save_batch(self, doc: dict) -> None:
-        await self.jishubotz.batches.insert_one(doc)
-
-    async def get_batch(self, batch_id: str) -> dict | None:
-        doc = await self.jishubotz.batches.find_one({"_id": batch_id})
-        if not doc:
-            return None
-        expires = doc.get("expires_at")
-        if expires and expires < time.time():
-            await self.jishubotz.batches.delete_one({"_id": batch_id})
-            return None
-        return doc
-
-    # ─────────────────────── link expiry ────────────────────────────────────
-
-    # ─────────────────────── rename concurrency ──────────────────────────────
-
-    async def get_rename_concurrency(self) -> int:
-        """Return the single rename-queue concurrency value (default 4)."""
-        return int(await self.get_bot_setting("rename_concurrency", 4))
-
-    async def set_rename_concurrency(self, n: int) -> None:
-        """Persist the rename-queue concurrency value."""
-        await self.set_bot_setting("rename_concurrency", max(1, int(n)))
-
-    async def get_expiry_minutes(self) -> int:
-        return int(await self.get_bot_setting("link_expiry_minutes", 0))
-
-    async def set_expiry_minutes(self, minutes: int) -> None:
-        await self.set_bot_setting("link_expiry_minutes", int(minutes))
-
-    # ─────────────────────── rename mode ────────────────────────────────────
-
-    async def set_rename_mode(self, user_id: int, mode: str) -> None:
-        await self._set(user_id, "rename_mode", mode)
-
-    async def get_rename_mode(self, user_id: int) -> str:
-        return await self._get(user_id, "rename_mode", "manual")
-
-    # ─────────────────────── auto-rename template ────────────────────────────
-
-    async def set_format_template(self, user_id: int, template: str) -> None:
-        await self._set(user_id, "format_template", template)
-
-    async def get_format_template(self, user_id: int):
-        return await self._get(user_id, "format_template")
-
-    # ─────────────────────── auto-rename source ──────────────────────────────
-
-    async def set_rename_source(self, user_id: int, source: str) -> None:
-        await self._set(user_id, "rename_source", source)
-
-    async def get_rename_source(self, user_id: int) -> str:
-        return await self._get(user_id, "rename_source", "filename")
-
-    # ─────────────────────── auto-rename daily counter ───────────────────────
-
-    async def get_auto_rename_today(self, user_id: int) -> int:
-        today = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        doc   = await self.col.find_one(
-            {"_id": int(user_id)}, {f"auto_rename_daily.{today}": 1}
-        ) or {}
-        return int((doc.get("auto_rename_daily") or {}).get(today, 0))
-
-    async def inc_auto_rename_today(self, user_id: int) -> int:
-        today  = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        result = await self.col.find_one_and_update(
-            {"_id": int(user_id)},
-            {"$inc": {f"auto_rename_daily.{today}": 1}},
-            upsert=True, return_document=True,
-        )
-        return int((result or {}).get("auto_rename_daily", {}).get(today, 1))
-
-    # ─────────────────────── auto-rename media preference ────────────────────
-
-    async def set_media_preference(self, user_id: int, media_type: str) -> None:
-        await self._set(user_id, "auto_media_type", media_type)
-
-    async def get_media_preference(self, user_id: int):
-        return await self._get(user_id, "auto_media_type")
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # Pending auto-rename queue  (restart persistence)
-    # ═══════════════════════════════════════════════════════════════════════
-
-    async def save_pending_job(
-        self,
-        job_id: str, user_id: int, chat_id: int,
-        message_id: int, file_name: str, queued_at: float,
-        username: str = "",
-        job_type: str = "auto",          # "auto" | "manual"
-        new_filename: str = "",          # desired output name (manual rename)
-        upload_type: str = "",           # "document" | "video" etc (manual rename)
-        format_template: str = "",       # user's rename template (auto rename)
-    ) -> None:
-        await self.jishubotz.pending_jobs.update_one(
-            {"_id": job_id},
+    async def ban_user(self, user_id):
+        await self.banned_users.update_one(
+            {"_id": user_id},
             {"$set": {
-                "user_id":         int(user_id),
-                "chat_id":         int(chat_id),
-                "message_id":      int(message_id),
-                "file_name":       str(file_name),
-                "queued_at":       float(queued_at),
-                "username":        str(username) if username else "",
-                "job_type":        str(job_type),
-                "new_filename":    str(new_filename),
-                "upload_type":     str(upload_type),
-                "format_template": str(format_template),
+                "ban_status.is_banned": True,
+                "ban_status.ban_reason": "reason",
+                "ban_status.banned_on": date.today().isoformat()
             }},
-            upsert=True,
+            upsert=True
         )
-
-    async def delete_pending_job(self, job_id: str) -> None:
-        await self.jishubotz.pending_jobs.delete_one({"_id": job_id})
-
-    async def load_all_pending_jobs(self) -> list[dict]:
-        cursor = self.jishubotz.pending_jobs.find({}).sort("queued_at", 1)
-        return await cursor.to_list(length=None)
-
-    async def clear_all_pending_jobs(self) -> None:
-        await self.jishubotz.pending_jobs.delete_many({})
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # Indexes  (idempotent)
-    # ═══════════════════════════════════════════════════════════════════════
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # Global owner-controlled metadata
-    # ═══════════════════════════════════════════════════════════════════════
-    #
-    # Schema (stored in bot_settings, _id=0):
-    #   global_metadata_enabled : bool   — master on/off toggle
-    #   global_metadata_fields  : dict   — same schema as per-user metadata_fields
-    #
-    # Priority logic (applied in get_pipeline_settings / get_effective_metadata):
-    #   IF global_metadata_enabled → use global_metadata_fields
-    #   ELSE                       → use per-user metadata_fields
-    #
-    # User per-field settings are NEVER modified by global metadata.
-    # ─────────────────────────────────────────────────────────────────────────
-
-    async def get_global_metadata_enabled(self) -> bool:
-        """Return True when global metadata override is active."""
-        return bool(await self.get_bot_setting("global_metadata_enabled", False))
-
-    async def set_global_metadata_enabled(self, enabled: bool) -> None:
-        """Enable or disable global metadata override (persisted)."""
-        await self.set_bot_setting("global_metadata_enabled", bool(enabled))
-
-    async def get_global_metadata_fields(self) -> dict:
-        """Return the owner-configured global metadata fields."""
-        raw = await self.get_bot_setting("global_metadata_fields", {})
-        return {**_META_DEFAULTS, **(raw or {})}
-
-    async def set_global_metadata_field(self, field: str, value: str) -> None:
-        """Set a single field in the global metadata configuration."""
-        existing = await self.get_bot_setting("global_metadata_fields", {}) or {}
-        existing[field] = value
-        await self.set_bot_setting("global_metadata_fields", existing)
-
-    async def set_global_metadata_fields(self, fields: dict) -> None:
-        """Replace the entire global metadata fields dict (owner bulk-set)."""
-        await self.set_bot_setting("global_metadata_fields", dict(fields))
-
-    async def clear_global_metadata_fields(self) -> None:
-        """Reset all global metadata fields to empty strings."""
-        await self.set_bot_setting("global_metadata_fields", dict(_META_DEFAULTS))
-
-    async def get_effective_metadata(self, user_id: int) -> tuple[bool, dict]:
-        """
-        Return the metadata (enabled, fields) that should be applied for a job.
-
-        Checks global override first; falls back to per-user settings.
-        Returns:
-            (use_metadata: bool, fields: dict)
-
-        This is the ONLY method pipelines should call to determine metadata.
-        It correctly implements the priority:
-            global enabled?  →  owner fields
-            else             →  user fields
-        """
-        global_on = await self.get_global_metadata_enabled()
-        if global_on:
-            g_fields = await self.get_global_metadata_fields()
-            # Consider metadata "active" if at least one field has a value
-            has_values = any((v or "").strip() for v in g_fields.values())
-            return has_values, g_fields
-
-        # Fall through to per-user settings
-        doc = await self.col.find_one(
-            {"_id": int(user_id)}, {"metadata": 1, "metadata_fields": 1}
-        ) or {}
-        user_enabled = bool(doc.get("metadata", False))
-        raw_fields   = doc.get("metadata_fields") or {}
-        return user_enabled, {**_META_DEFAULTS, **raw_fields}
-
-    async def ensure_indexes(self) -> None:
-        await self.jishubotz.pending_jobs.create_index(
-            [("queued_at", 1)], name="queued_at_asc", background=True
+ 
+    async def unban_user(self, user_id):
+        await self.banned_users.update_one(
+            {"_id": user_id},
+            {"$set": {
+                "ban_status.is_banned": False,
+                "ban_status.ban_reason": "",
+                "ban_status.banned_on": None
+            }}
         )
-        await self.bannedList.create_index(
-            [("banId", 1)], name="banId_asc", background=True, unique=True
-        )
-        await self.jishubotz.files.create_index(
-            [("user_id", 1), ("created_at", -1)], name="user_files", background=True
-        )
-        await self.col.create_index(
-            [("premium", 1), ("premium_expiry", 1)],
-            name="premium_expiry", background=True,
-        )
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+    async def is_banned(self, user_id):
+        return await self.banned_users.find_one({'_id': int(user_id)})
+
+    async def get_banned_users(self, user_id):
+        return self.banned_users.find({"ban_status.is_banned": True})
+
+    async def get_metadata(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('metadata', "Off")
+
+    async def set_metadata(self, user_id, metadata):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'metadata': metadata}})
+
+    async def get_title(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('title', 'CantarellaBots')
+
+    async def set_title(self, user_id, title):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'title': title}})
+
+    async def get_author(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('author', 'CantarellaBots')
+
+    async def set_author(self, user_id, author):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'author': author}})
+
+    async def get_artist(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('artist', 'CantarellaBots')
+
+    async def set_artist(self, user_id, artist):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'artist': artist}})
+
+    async def get_audio(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('audio', 'CantarellaBots')
+
+    async def set_audio(self, user_id, audio):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'audio': audio}})
+
+    async def get_subtitle(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('subtitle', "CantarellaBots")
+
+    async def set_subtitle(self, user_id, subtitle):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'subtitle': subtitle}})
+
+    async def get_video(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('video', 'CantarellaBots')
+
+    async def set_video(self, user_id, video):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'video': video}})
+
+    async def get_encoded_by(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('encoded_by', "CantarellaBots")
+
+    async def set_encoded_by(self, user_id, encoded_by):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'encoded_by': encoded_by}})
+        
+    async def get_custom_tag(self, user_id):
+        user = await self.col.find_one({'_id': int(user_id)})
+        return user.get('custom_tag', "CantarellaBots")
+
+    async def set_custom_tag(self, user_id, custom_tag):
+        await self.col.update_one({'_id': int(user_id)}, {'$set': {'custom_tag': custom_tag}})
 
 
-# Module-level singleton
-jishubotz = Database(Config.DB_URL, Config.DB_NAME)
+
+
+# ----------------------------------------
+# 𝐌𝐀𝐃𝐄 𝐁𝐘 𝐀𝐁𝐇𝐈
+# 𝐓𝐆 𝐈𝐃 : @𝐂𝐋𝐔𝐓𝐂𝐇𝟎𝟎𝟖
+# 𝐀𝐍𝐘 𝐈𝐒𝐒𝐔𝐄𝐒 𝐎𝐑 𝐀𝐃𝐃𝐈𝐍𝐆 𝐌𝐎𝐑𝐄 𝐓𝐇𝐈𝐍𝐆𝐬 𝐂𝐀𝐍 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐌𝐄
+# --
+        
+rexbots = Seishiro(Config.DB_URL, Config.DB_NAME)
